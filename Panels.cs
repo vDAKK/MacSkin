@@ -66,7 +66,9 @@ internal static class Glass
                 if (openMenus > 0 || Switching || MacPanel.Current != null) return;
                 var fg = Native.GetForegroundWindow();
                 // only if nothing else took focus (an item may have opened a window or activated the app)
-                if ((fg == IntPtr.Zero || fg == menuHost) && Native.IsWindow(returnTo)) Win.Activate(returnTo);
+                // never bring back a window the user minimized meanwhile
+                if ((fg == IntPtr.Zero || fg == menuHost) && Native.IsWindow(returnTo) && !Native.IsIconic(returnTo)
+                    && Native.IsWindowVisible(returnTo)) Win.Activate(returnTo);
             }, System.Windows.Threading.DispatcherPriority.ContextIdle);
         }
         cm.Closed += Restore;

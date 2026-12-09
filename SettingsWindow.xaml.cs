@@ -179,7 +179,7 @@ public partial class SettingsWindow : Window
     {
         Card();
         Switch("Afficher la barre des menus", cfg.MenuBarEnabled, App.SetMenuBar,
-            "Si tu la désactives, relance MacSkin (raccourci ou Launchpad) pour rouvrir ces réglages.");
+            "Si tu la désactives, relance MacSkin (raccourci ou Apps) pour rouvrir ces réglages.");
         Switch("Barre transparente (macOS 26)", cfg.TransparentMenuBar, v => { cfg.TransparentMenuBar = v; Save(); App.Bar?.ApplyBlur(); },
             "Désactivé : barre en verre dépoli.");
         Switch("Icônes de notification (tray)", cfg.TrayEnabled, App.SetTray,
@@ -242,7 +242,7 @@ public partial class SettingsWindow : Window
     {
         Card();
         var v = typeof(App).Assembly.GetName().Version;
-        Note($"MacSkin {v?.ToString(3)}\nLook macOS pour Windows : barre des menus, Dock, Launchpad, Centre de contrôle.\n\nPolice : Inter (SIL Open Font License). Tray : ManagedShell (Apache 2.0).");
+        Note($"MacSkin {v?.ToString(3)}\nLook macOS pour Windows : barre des menus, Dock, Apps, Centre de contrôle.\n\nPolice : Inter (SIL Open Font License). Tray : ManagedShell (Apache 2.0).");
         Buttons(("Ouvrir le dossier de MacSkin", () => Win.Run("explorer.exe", $"\"{AppContext.BaseDirectory}\""), false),
                 ("Ouvrir le dossier des réglages", () => Win.Run("explorer.exe", $"\"{Config.Dir}\""), false));
     }

@@ -19,8 +19,26 @@ Barre des menus · Dock avec loupe · Apps · Centre de contrôle · menus en ve
 
 MacSkin est une app Windows native (C# / WPF) qui remplace la barre des tâches et donne à tout le bureau l'allure de macOS : une barre des menus en haut, un Dock en bas, une vue **Apps** plein écran, un **Centre de contrôle**, des menus translucides et les animations qui vont avec. Tout est **réversible** en un clic, et chaque fonctionnalité se désactive individuellement.
 
-<p align="center"><img src="docs/wallpaper.jpg" width="720" alt="Fond d'écran généré par MacSkin"></p>
-<p align="center"><sub>Fond d'écran original généré par MacSkin au premier lancement.</sub></p>
+<p align="center"><img src="docs/desktop.jpg" width="900" alt="Bureau Windows 11 avec MacSkin : barre des menus et Dock"></p>
+<p align="center"><sub>Windows 11 avec MacSkin — barre des menus transparente, Dock en verre dépoli, fond d'écran généré par MacSkin.</sub></p>
+
+## 📸 Aperçu
+
+<table>
+  <tr>
+    <td colspan="2" align="center"><img src="docs/dock.png" alt="Dock avec effet loupe"><br><sub><b>Dock</b> — loupe qui s'étale depuis le curseur, étiquettes, points des apps ouvertes</sub></td>
+  </tr>
+  <tr>
+    <td align="center" width="50%"><img src="docs/menus.png" alt="Menus de la barre des menus"><br><sub><b>Barre des menus</b> — menus en verre dépoli, passage d'un menu à l'autre au survol</sub></td>
+    <td align="center" width="50%"><img src="docs/control-center.png" width="300" alt="Centre de contrôle"><br><sub><b>Centre de contrôle</b> — Wi-Fi, Bluetooth, mode sombre, son, lecture en cours</sub></td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><img src="docs/apps.jpg" alt="Vue Apps"><br><sub><b>Apps</b> — toutes les apps sur le fond d'écran flouté, défilement inertiel, recherche instantanée</sub></td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><img src="docs/settings.png" width="640" alt="Réglages de MacSkin"><br><sub><b>Réglages</b> — chaque fonctionnalité s'active ou se désactive à chaud</sub></td>
+  </tr>
+</table>
 
 ## ✨ Fonctionnalités
 
