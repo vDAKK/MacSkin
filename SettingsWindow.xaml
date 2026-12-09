@@ -1,0 +1,46 @@
+<Window x:Class="MacSkin.SettingsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="MacSkin" Icon="pack://application:,,,/MacSkin.ico" Width="820" Height="620" WindowStyle="None" AllowsTransparency="True"
+        Background="Transparent" ResizeMode="NoResize" WindowStartupLocation="CenterScreen"
+        FontFamily="{DynamicResource UiFont}" FontSize="13" Foreground="{DynamicResource Fg}">
+  <Border Margin="18" CornerRadius="12" Background="{DynamicResource WinBg}" BorderBrush="{DynamicResource WinBorder}" BorderThickness="1">
+    <Border.Effect>
+      <DropShadowEffect BlurRadius="28" ShadowDepth="8" Direction="270" Opacity="0.5"/>
+    </Border.Effect>
+    <Grid>
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="210"/>
+        <ColumnDefinition Width="*"/>
+      </Grid.ColumnDefinitions>
+
+      <!-- sidebar -->
+      <Border CornerRadius="12,0,0,12" Background="{DynamicResource CardBg}" BorderBrush="{DynamicResource CardBorder}" BorderThickness="0,0,1,0">
+        <DockPanel>
+          <Grid DockPanel.Dock="Top" Height="52" Background="Transparent" MouseLeftButtonDown="Title_Down">
+            <StackPanel Orientation="Horizontal" Margin="18,0" VerticalAlignment="Center">
+              <Ellipse Width="12" Height="12" Fill="#FF5F57" Stroke="#30000000" StrokeThickness="0.5" Margin="0,0,8,0" MouseLeftButtonUp="Close_Click"/>
+              <Ellipse Width="12" Height="12" Fill="#FEBC2E" Stroke="#30000000" StrokeThickness="0.5" Margin="0,0,8,0" MouseLeftButtonUp="Min_Click"/>
+              <Ellipse Width="12" Height="12" Fill="#28C840" Stroke="#30000000" StrokeThickness="0.5"/>
+            </StackPanel>
+          </Grid>
+          <StackPanel x:Name="Sidebar" Margin="10,0,10,10"/>
+        </DockPanel>
+      </Border>
+
+      <!-- content -->
+      <Grid Grid.Column="1">
+        <Grid.RowDefinitions>
+          <RowDefinition Height="52"/>
+          <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+        <Grid Background="Transparent" MouseLeftButtonDown="Title_Down">
+          <TextBlock x:Name="PageTitle" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" Margin="24,0,0,0"/>
+        </Grid>
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="24,0,24,20">
+          <StackPanel x:Name="Page"/>
+        </ScrollViewer>
+      </Grid>
+    </Grid>
+  </Border>
+</Window>

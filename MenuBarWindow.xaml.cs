@@ -1,0 +1,482 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Net.NetworkInformation;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Media.Effects;
+using System.Windows.Threading;
+
+namespace MacSkin;
+
+public partial class MenuBarWindow : Window
+{
+    const double BarHeight = 28;
+    IntPtr h, hook, target;
+    AppBar appBar;
+    Native.WinEventDelegate fgDelegate;
+    readonly DispatcherTimer clockTimer, slowTimer;
+    string currentPath;
+
+    public MenuBarWindow()
+    {
+        InitializeComponent();
+        SourceInitialized += OnInit;
+        // fires right after each minute change (the clock shows minutes only)
+        clockTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher);
+        clockTimer.Tick += (_, _) => { UpdateClock(); clockTimer.Interval = TimeSpan.FromMilliseconds(60000 - DateTime.Now.Second * 1000 - DateTime.Now.Millisecond + 30); };
+        clockTimer.Interval = TimeSpan.FromMilliseconds(60000 - DateTime.Now.Second * 1000 - DateTime.Now.Millisecond + 30);
+        slowTimer = new DispatcherTimer(TimeSpan.FromSeconds(20), DispatcherPriority.Background, (_, _) => { UpdateBattery(); UpdateNetwork(); }, Dispatcher);
+        NetworkChange.NetworkAvailabilityChanged += (_, _) => Dispatcher.BeginInvoke(UpdateNetwork);
+        NetworkChange.NetworkAddressChanged += (_, _) => Dispatcher.BeginInvoke(UpdateNetwork);
+    }
+
+    void OnInit(object s, EventArgs e)
+    {
+        h = Win.Handle(this);
+        Win.MakeToolNoActivate(this);
+        Win.NoRoundCorners(h);
+        ApplyBlur();
+        Theme.Changed += ApplyBlur;
+
+        appBar = new AppBar(this, AppBar.ABE_TOP);
+        appBar.Positioned += r => Win.Move(h, r.Left, r.Top, r.Width, (int)Math.Round(BarHeight * Screen.Scale));
+        appBar.FullScreen += reported =>
+        {
+            // The shell also reports our own full-screen overlays (Launchpad, minimize effect): verify.
+            bool fs = reported && IsRealFullscreen();
+            if (BarEnabled) Native.ShowWindow(h, fs ? 0 : 8);
+            App.DockCtl?.SetFullscreen(fs);
+        };
+        appBar.SetThickness((int)Math.Round(BarHeight * Screen.Scale));
+
+        // Shell hook: window created/destroyed (faster Dock updates) and "flash" requests (attention bounce)
+        uint shellMsg = Native.RegisterWindowMessage("SHELLHOOK");
+        Native.RegisterShellHookWindow(h);
+        System.Windows.Interop.HwndSource.FromHwnd(h).AddHook((IntPtr hw, int msg, IntPtr w, IntPtr l, ref bool handled) =>
+        {
+            if (msg == shellMsg)
+            {
+                int code = w.ToInt32();
+                if (code == 0x8006) App.DockCtl?.Attention(l);              // HSHELL_FLASH
+                else if (code is 1 or 2 or 4 or 0x8004) App.DockCtl?.RefreshSoon(); // created / destroyed / activated
+            }
+            return IntPtr.Zero;
+        });
+
+        fgDelegate = OnForeground;
+        hook = Native.SetWinEventHook(3, 3, IntPtr.Zero, fgDelegate, 0, 0, 0x2); // EVENT_SYSTEM_FOREGROUND, skip own process
+        OnForeground(IntPtr.Zero, 3, Native.GetForegroundWindow(), 0, 0, 0, 0);
+
+        UpdateClock(); UpdateBattery(); UpdateNetwork();
+        clockTimer.Start(); slowTimer.Start();
+        Microsoft.Win32.SystemEvents.DisplaySettingsChanged += (_, _) => Dispatcher.BeginInvoke(() =>
+        {
+            appBar.SetThickness((int)Math.Round(BarHeight * Screen.Scale));
+            App.DockCtl?.ApplyConfig();
+        });
+    }
+
+    static bool IsRealFullscreen()
+    {
+        var fg = Native.GetForegroundWindow();
+        if (fg == IntPtr.Zero) return false;
+        Native.GetWindowThreadProcessId(fg, out uint pid);
+        if (pid == (uint)Environment.ProcessId) return false;
+        if (Win.Class(fg) is "Progman" or "WorkerW") return false;
+        var mon = Screen.Primary;
+        return Native.GetWindowRect(fg, out var r) && r.Left <= mon.Left && r.Top <= mon.Top && r.Right >= mon.Right && r.Bottom >= mon.Bottom;
+    }
+
+    public void ApplyBlur()
+    {
+        if (h == IntPtr.Zero) return;
+        bool clear = App.Cfg.TransparentMenuBar;
+        Win.SetBlur(h, !clear, Theme.BarTint);
+        if (clear)
+        {
+            // macOS 26: fully transparent bar, text kept legible with a soft shadow
+            BarRoot.Background = Brushes.Transparent;
+            BarContent.Effect = new DropShadowEffect { BlurRadius = 6, ShadowDepth = 0, Opacity = Theme.Dark ? 0.55 : 0.25, Color = Theme.Dark ? Colors.Black : Colors.White };
+        }
+        else
+        {
+            BarRoot.SetResourceReference(Border.BackgroundProperty, "BarTint");
+            BarContent.Effect = null;
+        }
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        clockTimer.Stop(); slowTimer.Stop();
+        if (hook != IntPtr.Zero) Native.UnhookWinEvent(hook);
+        appBar?.Unregister();
+        base.OnClosed(e);
+    }
+
+    // ---------------- active app ----------------
+
+    void OnForeground(IntPtr hk, uint ev, IntPtr hwnd, int obj, int child, uint thread, uint time)
+    {
+        if (hwnd == IntPtr.Zero) return;
+        var cls = Win.Class(hwnd);
+        if (cls is "Progman" or "WorkerW")
+        {
+            target = IntPtr.Zero;
+            SetAppName("Explorateur", null);
+        }
+        else if (!WindowTracker.IsShellSurface(hwnd))
+        {
+            Native.GetWindowThreadProcessId(hwnd, out uint pid);
+            if (pid == (uint)Environment.ProcessId) { SetAppName("MacSkin", null); return; }
+            uint real = WindowTracker.RealPid(hwnd, out var path);
+            target = hwnd;
+            string name = Launchpad.NameForAumid(Win.Aumid(real)) ?? WindowTracker.FriendlyName(path);
+            if (string.IsNullOrEmpty(name) || name.Equals("Application Frame Host", StringComparison.OrdinalIgnoreCase)) name = Win.Title(hwnd);
+            SetAppName(name, path);
+        }
+        App.DockCtl?.RefreshSoon();
+    }
+
+    void SetAppName(string name, string path)
+    {
+        currentPath = path;
+        if (AppName.Text == name) return;
+        AppName.Text = name;
+        AppName.BeginAnimation(OpacityProperty, new DoubleAnimation(0.2, 1, TimeSpan.FromMilliseconds(180)) { EasingFunction = new QuadraticEase() });
+    }
+
+    IEnumerable<IntPtr> TargetAppWindows() =>
+        currentPath == null ? Enumerable.Empty<IntPtr>()
+        : WindowTracker.GetWindows().Where(w => w.Path.Equals(currentPath, StringComparison.OrdinalIgnoreCase)).Select(w => w.Hwnd);
+
+    // ---------------- menus ----------------
+
+    // ---- macOS menu tracking: first click opens, then hovering another title switches menus ----
+    ContextMenu openMenu;
+    Button openFrom, lastClosedFrom;
+    DateTime lastClosedAt;
+    DispatcherTimer tracker;
+
+    IEnumerable<Button> TrackableButtons()
+    {
+        yield return LogoBtn;
+        yield return AppBtn;
+        foreach (var b in ((Panel)LogoBtn.Parent).Children.OfType<Button>())
+            if (b.Tag is string) yield return b;
+        yield return BatteryBtn;
+        yield return NetBtn;
+        yield return VolBtn;
+        yield return CCBtn;
+    }
+
+    /// <summary>True when this click should only close the menu that was just open on the same title.</summary>
+    bool ClosingClick(Button b) => lastClosedFrom == b && (DateTime.Now - lastClosedAt).TotalMilliseconds < 250;
+
+    void StartTracking()
+    {
+        tracker ??= new DispatcherTimer(TimeSpan.FromMilliseconds(20), DispatcherPriority.Input, (_, _) => Track(), Dispatcher);
+        tracker.Start();
+    }
+
+    void Track()
+    {
+        Button active = openMenu != null ? openFrom : MacPanel.Current?.Anchor;
+        if (active == null) { tracker.Stop(); return; }
+        // The bar never takes keyboard focus (so the app keeps it): watch Esc ourselves.
+        if (openMenu != null && (Glass.GetAsyncKeyState(0x1B) & 0x8000) != 0) { openMenu.IsOpen = false; return; }
+        foreach (var b in TrackableButtons())
+        {
+            if (b == active || !b.IsVisible || !Glass.CursorIn(b)) continue;
+            Glass.Switching = true;
+            active.ClearValue(BackgroundProperty); // highlight moves in the same frame, like macOS
+            if (openMenu != null) { var m = openMenu; openMenu = null; m.IsOpen = false; }
+            MacPanel.Current?.CloseAnimated();
+            lastClosedFrom = null;
+            b.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent, b));
+            Dispatcher.BeginInvoke(() => Glass.Switching = false, DispatcherPriority.SystemIdle);
+            break;
+        }
+    }
+
+    ContextMenu NewMenu(Button anchor)
+    {
+        MacPanel.Current?.CloseAnimated();
+        var cm = new ContextMenu
+        {
+            PlacementTarget = anchor,
+            Placement = PlacementMode.Bottom,
+            HorizontalOffset = 0,
+            VerticalOffset = 3,
+        };
+        // keep the menu title highlighted while its menu is open, like macOS (set now, not one frame later)
+        anchor.SetResourceReference(BackgroundProperty, "BarPressed");
+        cm.Opened += (_, _) =>
+        {
+            anchor.SetResourceReference(BackgroundProperty, "BarPressed");
+            openMenu = cm;
+            openFrom = anchor;
+            StartTracking();
+        };
+        cm.Closed += (_, _) =>
+        {
+            if (openFrom != anchor || openMenu == cm) anchor.ClearValue(BackgroundProperty);
+            if (openMenu == cm) { openMenu = null; lastClosedFrom = anchor; lastClosedAt = DateTime.Now; }
+        };
+        return cm;
+    }
+
+    void TogglePanel(Button anchor, Func<MacPanel> make, bool rightAligned)
+    {
+        if (MacPanel.Current is { } open && open.Anchor == anchor) { open.CloseAnimated(); return; }
+        if (ClosingClick(anchor)) return;
+        make().ShowAt(anchor, rightAligned);
+        StartTracking();
+    }
+
+    static MenuItem Item(ContextMenu cm, string header, Action a, string gesture = null, bool enabled = true)
+    {
+        var mi = new MenuItem { Header = header, InputGestureText = gesture ?? "", IsEnabled = enabled };
+        mi.Click += (_, _) => a();
+        cm.Items.Add(mi);
+        return mi;
+    }
+
+    static void Sep(ContextMenu cm) => cm.Items.Add(new Separator());
+
+    static bool Confirm(string text) =>
+        MessageBox.Show(text, "MacSkin", MessageBoxButton.OKCancel, MessageBoxImage.Question) == MessageBoxResult.OK;
+
+    void Logo_Click(object s, RoutedEventArgs e)
+    {
+        if (ClosingClick((Button)s)) return;
+        var cm = NewMenu(LogoBtn);
+        Item(cm, "À propos de ce PC", () => Win.Run("ms-settings:about"));
+        Sep(cm);
+        Item(cm, "Paramètres système…", () => Win.Run("ms-settings:"));
+        Item(cm, "Microsoft Store…", () => Win.Run("ms-windows-store:"));
+        Sep(cm);
+        Item(cm, "Forcer à quitter…", () => Win.Run("taskmgr.exe"), "Ctrl+Maj+Échap");
+        Sep(cm);
+        Item(cm, "Suspendre", () => Native.SetSuspendState(false, false, false));
+        Item(cm, "Redémarrer…", () => { if (Confirm("Redémarrer l'ordinateur maintenant ?")) Win.Run("shutdown.exe", "/r /t 0"); });
+        Item(cm, "Éteindre…", () => { if (Confirm("Éteindre l'ordinateur maintenant ?")) Win.Run("shutdown.exe", "/s /t 0"); });
+        Sep(cm);
+        Item(cm, "Verrouiller l'écran", () => Native.LockWorkStation(), "Win+L");
+        Item(cm, "Fermer la session…", () => { if (Confirm("Fermer la session ?")) Win.Run("shutdown.exe", "/l"); });
+        Sep(cm);
+        Item(cm, "Préférences MacSkin…", App.ShowSettings);
+        Item(cm, "Quitter MacSkin", () => App.Quit());
+        Glass.PrepareMenuHost(this);
+        cm.IsOpen = true;
+    }
+
+    void App_Click(object s, RoutedEventArgs e)
+    {
+        if (ClosingClick((Button)s)) return;
+        var name = AppName.Text;
+        var cm = NewMenu(AppBtn);
+        Item(cm, $"À propos de {name}", () =>
+        {
+            if (currentPath != null && File.Exists(currentPath)) Win.Run("explorer.exe", $"/select,\"{currentPath}\"");
+        }, enabled: currentPath != null);
+        Sep(cm);
+        Item(cm, $"Masquer {name}", () => { foreach (var w in TargetAppWindows()) Win.Minimize(w); }, "Win+↓", currentPath != null);
+        Item(cm, "Masquer les autres", () =>
+        {
+            foreach (var w in WindowTracker.GetWindows())
+                if (!w.Path.Equals(currentPath, StringComparison.OrdinalIgnoreCase)) Win.Minimize(w.Hwnd);
+        });
+        Item(cm, "Afficher le bureau", () => Keys.Chord(Keys.WinKey, (byte)'D'), "Win+D");
+        Sep(cm);
+        Item(cm, $"Quitter {name}", () => { foreach (var w in TargetAppWindows()) Win.Close(w); }, "Alt+F4", currentPath != null);
+        Glass.PrepareMenuHost(this);
+        cm.IsOpen = true;
+    }
+
+    void Menu_Click(object s, RoutedEventArgs e)
+    {
+        if (ClosingClick((Button)s)) return;
+        var btn = (Button)s;
+        var cm = NewMenu(btn);
+        var t = target;
+        void K(string header, string gesture, params byte[] keys) => Item(cm, header, () => Keys.SendTo(t, keys), gesture, t != IntPtr.Zero);
+
+        switch (btn.Tag as string)
+        {
+            case "file":
+                K("Nouveau", "Ctrl+N", Keys.Ctrl, (byte)'N');
+                K("Nouvel onglet", "Ctrl+T", Keys.Ctrl, (byte)'T');
+                K("Ouvrir…", "Ctrl+O", Keys.Ctrl, (byte)'O');
+                Sep(cm);
+                K("Enregistrer", "Ctrl+S", Keys.Ctrl, (byte)'S');
+                K("Enregistrer sous…", "Ctrl+Maj+S", Keys.Ctrl, Keys.Shift, (byte)'S');
+                Sep(cm);
+                K("Imprimer…", "Ctrl+P", Keys.Ctrl, (byte)'P');
+                Sep(cm);
+                K("Fermer l'onglet", "Ctrl+W", Keys.Ctrl, (byte)'W');
+                K("Fermer la fenêtre", "Alt+F4", Keys.Alt, 0x73);
+                break;
+            case "edit":
+                K("Annuler", "Ctrl+Z", Keys.Ctrl, (byte)'Z');
+                K("Rétablir", "Ctrl+Y", Keys.Ctrl, (byte)'Y');
+                Sep(cm);
+                K("Couper", "Ctrl+X", Keys.Ctrl, (byte)'X');
+                K("Copier", "Ctrl+C", Keys.Ctrl, (byte)'C');
+                K("Coller", "Ctrl+V", Keys.Ctrl, (byte)'V');
+                K("Tout sélectionner", "Ctrl+A", Keys.Ctrl, (byte)'A');
+                Sep(cm);
+                K("Rechercher…", "Ctrl+F", Keys.Ctrl, (byte)'F');
+                Sep(cm);
+                Item(cm, "Emoji et symboles", () => Keys.SendTo(t, Keys.WinKey, 0xBE), "Win+.");
+                Item(cm, "Historique du presse-papiers", () => Keys.SendTo(t, Keys.WinKey, (byte)'V'), "Win+V");
+                break;
+            case "view":
+                K("Zoom avant", "Ctrl+Plus", Keys.Ctrl, 0xBB);
+                K("Zoom arrière", "Ctrl+Moins", Keys.Ctrl, 0xBD);
+                K("Taille réelle", "Ctrl+0", Keys.Ctrl, (byte)'0');
+                Sep(cm);
+                K("Actualiser", "F5", 0x74);
+                K("Plein écran", "F11", 0x7A);
+                break;
+            case "window":
+                K("Réduire", "Win+↓", Keys.WinKey, 0x28);
+                K("Agrandir", "Win+↑", Keys.WinKey, 0x26);
+                Sep(cm);
+                K("Placer à gauche", "Win+←", Keys.WinKey, 0x25);
+                K("Placer à droite", "Win+→", Keys.WinKey, 0x27);
+                Item(cm, "Dispositions d'ancrage…", () => Keys.SendTo(t, Keys.WinKey, (byte)'Z'), "Win+Z");
+                Sep(cm);
+                Item(cm, "Vue des tâches", () => Keys.Chord(Keys.WinKey, 0x09), "Win+Tab");
+                Item(cm, "Nouveau bureau", () => Keys.Chord(Keys.WinKey, Keys.Ctrl, (byte)'D'), "Win+Ctrl+D");
+                Sep(cm);
+                foreach (var w in WindowTracker.GetWindows().Take(12))
+                {
+                    var title = w.Title.Length > 50 ? w.Title[..48] + "…" : w.Title;
+                    var hw = w.Hwnd;
+                    var mi = Item(cm, title, () => Win.Activate(hw));
+                    mi.IsChecked = hw == t;
+                }
+                break;
+            case "help":
+                K("Aide de l'application", "F1", 0x70);
+                Item(cm, "Astuces Windows", () => Win.Run("ms-get-started:"));
+                Item(cm, "Aide MacSkin", App.ShowSettings);
+                break;
+        }
+        Glass.PrepareMenuHost(this);
+        cm.IsOpen = true;
+    }
+
+    // ---------------- tray (menu bar extras) ----------------
+
+    public void AttachTray()
+    {
+        TrayHost.ItemsSource = Tray.Icons;
+    }
+
+    public bool BarEnabled { get; private set; } = true;
+
+    /// <summary>Show/hide the menu bar at runtime (frees the reserved strip at the top of the screen).</summary>
+    public void SetBarEnabled(bool on)
+    {
+        BarEnabled = on;
+        if (on)
+        {
+            appBar?.SetThickness((int)Math.Round(BarHeight * Screen.Scale));
+            Native.ShowWindow(h, 8);
+            clockTimer.Start(); slowTimer.Start();
+            UpdateClock(); UpdateBattery(); UpdateNetwork();
+        }
+        else
+        {
+            MacPanel.Current?.CloseAnimated();
+            appBar?.SetThickness(0);
+            Native.ShowWindow(h, 0);
+            clockTimer.Stop(); slowTimer.Stop();
+        }
+    }
+
+    static ManagedShell.WindowsTray.NotifyIcon IconOf(object s) => (s as FrameworkElement)?.DataContext as ManagedShell.WindowsTray.NotifyIcon;
+
+    void Tray_MouseDown(object s, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        MacPanel.Current?.CloseAnimated();
+        ((Border)s).SetResourceReference(Border.BackgroundProperty, "BarPressed");
+        IconOf(s)?.IconMouseDown(e.ChangedButton, Tray.MouseParam, Tray.DoubleClickTime);
+        e.Handled = true;
+    }
+
+    void Tray_MouseUp(object s, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        ((Border)s).Background = Brushes.Transparent;
+        IconOf(s)?.IconMouseUp(e.ChangedButton, Tray.MouseParam, Tray.DoubleClickTime);
+        e.Handled = true;
+    }
+
+    void Tray_MouseEnter(object s, System.Windows.Input.MouseEventArgs e)
+    {
+        ((Border)s).SetResourceReference(Border.BackgroundProperty, "BarHover");
+        IconOf(s)?.IconMouseEnter(Tray.MouseParam);
+    }
+
+    void Tray_MouseLeave(object s, System.Windows.Input.MouseEventArgs e)
+    {
+        ((Border)s).Background = Brushes.Transparent;
+        IconOf(s)?.IconMouseLeave(Tray.MouseParam);
+    }
+
+    void Tray_MouseMove(object s, System.Windows.Input.MouseEventArgs e) => IconOf(s)?.IconMouseMove(Tray.MouseParam);
+
+    // ---------------- status items ----------------
+
+    void Battery_Click(object s, RoutedEventArgs e) => TogglePanel(BatteryBtn, () => new BatteryPanel(), false);
+    void Network_Click(object s, RoutedEventArgs e) => TogglePanel(NetBtn, () => new WifiPanel(), false);
+    void Volume_Click(object s, RoutedEventArgs e) => TogglePanel(VolBtn, () => new SoundPanel(), false);
+    void Search_Click(object s, RoutedEventArgs e) => Keys.Chord(Keys.WinKey, (byte)'S');
+    void ControlCenter_Click(object s, RoutedEventArgs e) => TogglePanel(CCBtn, () => new ControlCenterPanel(), true);
+    void Clock_Click(object s, RoutedEventArgs e) => Keys.Chord(Keys.WinKey, (byte)'N');
+
+    void UpdateClock()
+    {
+        var now = DateTime.Now;
+        var txt = now.ToString("ddd d MMM  HH:mm", CultureInfo.CurrentCulture);
+        if (txt.Length > 0) txt = char.ToUpper(txt[0]) + txt[1..];
+        ClockText.Text = txt;
+    }
+
+    void UpdateBattery()
+    {
+        if (!Native.GetSystemPowerStatus(out var ps) || ps.BatteryFlag == 128 || ps.BatteryFlag == 255 || ps.BatteryLifePercent > 100)
+        {
+            BatteryBtn.Visibility = Visibility.Collapsed;
+            return;
+        }
+        BatteryBtn.Visibility = Visibility.Visible;
+        int pct = ps.BatteryLifePercent;
+        BatteryText.Text = pct + " %";
+        BatteryFill.Width = Math.Max(1.5, 18 * pct / 100.0);
+        BatteryFill.Background = pct <= 15 && ps.ACLineStatus != 1
+            ? new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xFF, 0x45, 0x3A))
+            : (System.Windows.Media.Brush)FindResource("BarFg");
+        Charging.Visibility = ps.ACLineStatus == 1 ? Visibility.Visible : Visibility.Collapsed;
+        BatteryFill.Opacity = ps.ACLineStatus == 1 ? 0.45 : 1;
+    }
+
+    void UpdateNetwork()
+    {
+        try
+        {
+            var up = NetworkInterface.GetAllNetworkInterfaces()
+                .Where(n => n.OperationalStatus == OperationalStatus.Up && n.NetworkInterfaceType != NetworkInterfaceType.Loopback && n.NetworkInterfaceType != NetworkInterfaceType.Tunnel)
+                .ToList();
+            if (up.Any(n => n.NetworkInterfaceType == NetworkInterfaceType.Wireless80211)) NetIcon.Text = "";
+            else if (up.Any(n => n.NetworkInterfaceType == NetworkInterfaceType.Ethernet)) NetIcon.Text = "";
+            else NetIcon.Text = "";
+        }
+        catch { }
+    }
+}

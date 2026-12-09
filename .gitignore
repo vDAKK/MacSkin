@@ -1,0 +1,13 @@
+# Build output
+bin/
+obj/
+publish/
+app/
+
+# IDE / OS
+.vs/
+.vscode/
+*.user
+*.suo
+Thumbs.db
+desktop.ini

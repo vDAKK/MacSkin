@@ -1,0 +1,682 @@
+using System.Collections;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Media.Effects;
+using System.Windows.Media.Imaging;
+using System.Windows.Shapes;
+using System.Windows.Threading;
+
+namespace MacSkin;
+
+internal sealed record LaunchApp(string Name, string Id);
+
+/// <summary>
+/// "Apps" (macOS 26, successor of Launchpad): the screen dissolves into the blurred wallpaper,
+/// every app in one alphabetical grid with smooth inertial vertical scrolling, grid/list toggle,
+/// instant search. Opaque window so every frame is GPU-composited.
+/// </summary>
+internal sealed class Launchpad : Window
+{
+    static Launchpad current;
+    static List<LaunchApp> cache;
+    static ImageSource blurredWallpaper;
+    static string blurredFor;
+    const int Cols = 8;
+
+    readonly Grid root = new() { Background = Brushes.Black };
+    readonly Image shot = new() { Stretch = Stretch.Fill };
+    readonly Image backdrop = new() { Stretch = Stretch.UniformToFill, Opacity = 0 };
+    readonly Rectangle dim = new() { Fill = new SolidColorBrush(Color.FromArgb(0x40, 0, 0, 0)), Opacity = 0 };
+    readonly Grid content = new() { Opacity = 0 };
+    readonly ScaleTransform zoom = new(0.94, 0.94);
+    readonly Canvas viewport = new() { ClipToBounds = true, Background = Brushes.Transparent };
+    readonly StackPanel body = new();                 // grid or list, scrolled by translating it
+    readonly TranslateTransform scrollY = new();
+    readonly Border scrollThumb = new() { Width = 6, CornerRadius = new CornerRadius(3), Background = new SolidColorBrush(Color.FromArgb(0x70, 255, 255, 255)), Opacity = 0, IsHitTestVisible = false };
+    readonly TextBox search = new();
+    readonly TextBlock placeholder = new();
+    readonly Border gridBtn = new(), listBtn = new();
+    List<LaunchApp> shown = new();
+    bool listView, closing, scrolling;
+    double offset, target, lastT, thumbHold;
+    readonly System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
+
+    static string IconMode => (App.Cfg.IconStyle ?? "auto") == "auto" ? "light" : App.Cfg.IconStyle; // macOS default: light tiles
+
+    bool isOpen, built;
+    string builtMode;
+    readonly Dictionary<LaunchApp, UIElement> gridTiles = new();
+    StackPanel listPanel;
+
+    public static void Toggle()
+    {
+        if (current is { isOpen: true }) { current.CloseAnimated(null); return; }
+        current ??= new Launchpad();
+        current.Open();
+    }
+
+    /// <summary>Builds the window and rasterizes the whole grid once, hidden, after all icons are ready.</summary>
+    public static void Prewarm()
+    {
+        if (current != null) return;
+        current = new Launchpad();
+        current.Left = -32000; current.Top = -32000;
+        current.ShowActivated = false;
+        current.Show(); // stays shown off-screen: WPF keeps the rasterized grid, opening is just a move
+    }
+
+    /// <summary>Wallpaper changed: re-blur it in the background (Dock glass + Apps backdrop).</summary>
+    public static void RefreshBackdrop()
+    {
+        var t = new Thread(() => { try { PrepareBackdrop(); } catch (Exception ex) { App.Log(ex); } }) { IsBackground = true };
+        t.SetApartmentState(ApartmentState.STA);
+        t.Start();
+    }
+
+    /// <summary>Display name of a packaged app ("Bloc-notes" instead of "Notepad.exe").</summary>
+    public static string NameForAumid(string aumid) =>
+        aumid == null || cache == null ? null : cache.FirstOrDefault(a => a.Id.Equals(aumid, StringComparison.OrdinalIgnoreCase))?.Name;
+
+    [DllImport("shell32.dll")] static extern int SHGetKnownFolderPath([MarshalAs(UnmanagedType.LPStruct)] Guid id, uint flags, IntPtr token, out IntPtr path);
+
+    /// <summary>"{KnownFolderGuid}\Google\Chrome\Application\chrome.exe" → real file path.</summary>
+    static string ResolveId(string id)
+    {
+        try
+        {
+            if (File.Exists(id)) return id;
+            if (id.Length > 39 && id[0] == '{' && id[37] == '}' && Guid.TryParse(id[..38], out var g)
+                && SHGetKnownFolderPath(g, 0, IntPtr.Zero, out var p) == 0)
+            {
+                string root = Marshal.PtrToStringUni(p);
+                Marshal.FreeCoTaskMem(p);
+                string full = System.IO.Path.Combine(root, id[39..]);
+                if (File.Exists(full)) return full;
+            }
+        }
+        catch { }
+        return null;
+    }
+
+    static byte[] genericSig;
+
+    /// <summary>16×16 grayscale+alpha signature of an icon.</summary>
+    static byte[] Signature(BitmapSource b)
+    {
+        var f = b.Format == PixelFormats.Pbgra32 ? b : new FormatConvertedBitmap(b, PixelFormats.Pbgra32, null, 0);
+        int w = f.PixelWidth, h = f.PixelHeight, stride = w * 4;
+        var px = new byte[stride * h];
+        f.CopyPixels(px, stride, 0);
+        var sig = new byte[16 * 16 * 2];
+        for (int y = 0; y < 16; y++)
+            for (int x = 0; x < 16; x++)
+            {
+                int i = (y * h / 16) * stride + (x * w / 16) * 4;
+                sig[(y * 16 + x) * 2] = (byte)((px[i] + px[i + 1] + px[i + 2]) / 3);
+                sig[(y * 16 + x) * 2 + 1] = px[i + 3];
+            }
+        return sig;
+    }
+
+    /// <summary>True when the shell returned its generic "unknown file" icon (apps without a real icon).</summary>
+    static bool IsGenericIcon(BitmapSource b)
+    {
+        try
+        {
+            if (genericSig == null)
+            {
+                string probe = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "macskin_probe.zzunknownext");
+                if (!File.Exists(probe)) File.WriteAllText(probe, "");
+                if (IconLoader.GetUncached(probe, 128) is not BitmapSource g) return false;
+                genericSig = Signature(g);
+            }
+            var s = Signature(b);
+            int diff = 0;
+            for (int i = 0; i < s.Length; i++) diff += Math.Abs(s[i] - genericSig[i]);
+            return diff / (double)s.Length < 8;
+        }
+        catch { return false; }
+    }
+
+    static ImageSource StyledIcon(LaunchApp app, string mode)
+    {
+        ImageSource raw;
+        if (SpecialIcons.IsSettings(app.Id)) raw = SpecialIcons.Gear();
+        else if (app.Id.Contains("://")) raw = null; // steam:// etc.: no icon available → letter tile
+        else
+        {
+            // the executable itself gives the real, high-resolution icon; the shell item is the fallback
+            var file = ResolveId(app.Id);
+            raw = (file != null ? IconLoader.GetUncached(file, 128) : null) ?? IconLoader.GetUncached(@"shell:AppsFolder\" + app.Id, 128);
+            if (raw is BitmapSource bmp && IsGenericIcon(bmp)) raw = null; // blank "unknown file" page → letter tile instead
+        }
+        return IconStyler.Style("lp|" + app.Id, raw ?? Icons.Fallback(app.Name), mode, 192);
+    }
+
+    /// <summary>App list, every icon and the blurred wallpaper are prepared in the background.</summary>
+    public static void Preload()
+    {
+        var t = new Thread(() =>
+        {
+            try
+            {
+                PrepareBackdrop();
+                cache = LoadApps();
+                var mode = IconMode;
+                foreach (var a in cache) IconWorker.Prefetch(() => StyledIcon(a, mode));
+                var disp = Application.Current.Dispatcher;
+                IconWorker.Prefetch(() => disp.BeginInvoke(Prewarm, DispatcherPriority.ApplicationIdle)); // runs after every icon above
+            }
+            catch (Exception ex) { App.Log(ex); }
+        }) { IsBackground = true, Priority = ThreadPriority.BelowNormal };
+        t.SetApartmentState(ApartmentState.STA);
+        t.Start();
+    }
+
+    // ---------------- app list ----------------
+
+    static List<LaunchApp> LoadApps()
+    {
+        var list = new List<LaunchApp>();
+        var type = Type.GetTypeFromProgID("Shell.Application");
+        dynamic shell = Activator.CreateInstance(type);
+        dynamic folder = shell.NameSpace("shell:AppsFolder");
+        string[] junk =
+        {
+            "uninstall", "désinstall", "desinstall", "readme", "lisez", "help", "aide ", "documentation", "release notes",
+            "website", "site web", "license", "licence", "à propos", "a propos", "about ", "verifier", "debug", "sdk ",
+            "manual", "manuel", "changelog", "what's new", "nouveautés",
+        };
+        foreach (dynamic item in (IEnumerable)folder.Items())
+        {
+            string name = item.Name, id = item.Path;
+            if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(id)) continue;
+            if (id.StartsWith("http", StringComparison.OrdinalIgnoreCase) || name.StartsWith("@")) continue;
+            if (name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".txt", StringComparison.OrdinalIgnoreCase)) continue;
+            var low = name.ToLowerInvariant();
+            if (junk.Any(j => low.Contains(j))) continue;
+            list.Add(new LaunchApp(name, id));
+        }
+        return list.GroupBy(a => a.Name).Select(g => g.First())
+                   .OrderBy(a => a.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
+    }
+
+    // ---------------- backdrop: blurred wallpaper (rendered small, blur hides the upscale) ----------------
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool SystemParametersInfo(uint a, uint p, StringBuilder s, uint w);
+
+    static string WallpaperPath()
+    {
+        var sb = new StringBuilder(520);
+        SystemParametersInfo(0x73, (uint)sb.Capacity, sb, 0); // SPI_GETDESKWALLPAPER
+        var p = sb.ToString();
+        return File.Exists(p) ? p : null;
+    }
+
+    public static ImageSource BlurredWallpaper => blurredWallpaper;
+    public static event Action BackdropReady;
+
+    static void PrepareBackdrop()
+    {
+        var path = WallpaperPath();
+        if (path == null) return;
+        string stamp = path + "|" + File.GetLastWriteTimeUtc(path).Ticks;
+        if (stamp == blurredFor && blurredWallpaper != null) return;
+        blurredWallpaper = Blur(LoadSmall(path, 960));
+        blurredFor = stamp;
+        BackdropReady?.Invoke();
+    }
+
+    static BitmapSource LoadSmall(string path, int width)
+    {
+        var bi = new BitmapImage();
+        bi.BeginInit();
+        bi.CacheOption = BitmapCacheOption.OnLoad;
+        bi.DecodePixelWidth = width;
+        bi.UriSource = new Uri(path);
+        bi.EndInit();
+        bi.Freeze();
+        return bi;
+    }
+
+    static ImageSource Blur(BitmapSource src)
+    {
+        if (src == null) return null;
+        int w = src.PixelWidth, h = src.PixelHeight;
+        var dv = new DrawingVisual { Effect = new BlurEffect { Radius = 26, KernelType = KernelType.Gaussian, RenderingBias = RenderingBias.Quality } };
+        using (var dc = dv.RenderOpen())
+        {
+            // overscan so the blur does not darken the edges
+            dc.DrawImage(src, new Rect(-w * 0.08, -h * 0.08, w * 1.16, h * 1.16));
+            dc.DrawRectangle(new SolidColorBrush(Color.FromArgb(18, 255, 255, 255)), null, new Rect(0, 0, w, h)); // slight frosted lift
+        }
+        var rtb = new RenderTargetBitmap(w, h, 96, 96, PixelFormats.Pbgra32);
+        rtb.Render(dv);
+        rtb.Freeze();
+        return rtb;
+    }
+
+    // ---------------- screen snapshot (the screen dissolves into Launchpad) ----------------
+
+    [DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleDC(IntPtr dc);
+    [DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleBitmap(IntPtr dc, int w, int h);
+    [DllImport("gdi32.dll")] static extern IntPtr SelectObject(IntPtr dc, IntPtr o);
+    [DllImport("gdi32.dll")] static extern bool BitBlt(IntPtr d, int x, int y, int w, int h, IntPtr s, int sx, int sy, uint rop);
+    [DllImport("gdi32.dll")] static extern bool DeleteDC(IntPtr dc);
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct BITMAPINFO { public int biSize, biWidth, biHeight; public short biPlanes, biBitCount; public int biCompression, biSizeImage, biX, biY, biClrUsed, biClrImportant; }
+    [DllImport("gdi32.dll")] static extern IntPtr CreateDIBSection(IntPtr dc, ref BITMAPINFO bi, uint usage, out IntPtr bits, IntPtr section, uint offset);
+    static WriteableBitmap snapBuffer;
+
+    /// <summary>Screen copy straight into a reused WriteableBitmap (one BitBlt + one memcpy).</summary>
+    static BitmapSource Snapshot(RECT r)
+    {
+        int w = r.Width, h = r.Height;
+        var bi = new BITMAPINFO { biSize = 40, biWidth = w, biHeight = -h, biPlanes = 1, biBitCount = 32 };
+        var screen = Native.GetDC(IntPtr.Zero);
+        var mem = CreateCompatibleDC(screen);
+        var dib = CreateDIBSection(screen, ref bi, 0, out var bits, IntPtr.Zero, 0);
+        var old = SelectObject(mem, dib);
+        try
+        {
+            BitBlt(mem, 0, 0, w, h, screen, r.Left, r.Top, 0x00CC0020);
+            if (snapBuffer == null || snapBuffer.PixelWidth != w || snapBuffer.PixelHeight != h)
+                snapBuffer = new WriteableBitmap(w, h, 96, 96, PixelFormats.Bgr32, null);
+            snapBuffer.WritePixels(new Int32Rect(0, 0, w, h), bits, w * h * 4, w * 4);
+            return snapBuffer;
+        }
+        finally
+        {
+            SelectObject(mem, old);
+            Native.DeleteObject(dib);
+            DeleteDC(mem);
+            Native.ReleaseDC(IntPtr.Zero, screen);
+        }
+    }
+
+    // ---------------- window ----------------
+
+    Launchpad()
+    {
+        WindowStyle = WindowStyle.None;
+        AllowsTransparency = false;
+        ResizeMode = ResizeMode.NoResize;
+        ShowInTaskbar = false;
+        Topmost = true;
+        Title = "Apps";
+        Background = Brushes.Black;
+        SetResourceReference(FontFamilyProperty, "UiFont");
+        Foreground = Brushes.White;
+        TextOptions.SetTextFormattingMode(this, TextFormattingMode.Ideal);
+
+        var mon = Screen.Primary;
+        double s = Screen.Scale;
+        // 1 px short of full height so the shell doesn't treat it as a full-screen app (which hides the Dock)
+        Left = mon.Left / s; Top = mon.Top / s; Width = mon.Width / s; Height = (mon.Height - 1) / s;
+
+
+        root.Children.Add(shot);
+        root.Children.Add(backdrop);
+        root.Children.Add(dim);
+        root.Children.Add(content);
+        Content = root;
+
+        content.RowDefinitions.Add(new RowDefinition { Height = new GridLength(110) });
+        content.RowDefinitions.Add(new RowDefinition());
+        content.RowDefinitions.Add(new RowDefinition { Height = new GridLength(96) }); // Dock area
+        content.RenderTransform = zoom;
+
+        BuildTopBar();
+
+        body.RenderTransform = scrollY;
+        body.CacheMode = new BitmapCache(Screen.Scale) { SnapsToDevicePixels = true }; // scrolling = GPU translate
+        viewport.Children.Add(body);
+        viewport.Children.Add(scrollThumb);
+        Grid.SetRow(viewport, 1);
+        content.Children.Add(viewport);
+
+        SourceInitialized += (_, _) =>
+        {
+            var h = Win.Handle(this);
+            long ex = Native.GetWindowLongPtr(h, Native.GWL_EXSTYLE).ToInt64() | Native.WS_EX_TOOLWINDOW;
+            Native.SetWindowLongPtr(h, Native.GWL_EXSTYLE, new IntPtr(ex));
+            Win.NoRoundCorners(h);
+        };
+        Loaded += (_, _) => EnsureBuilt();
+        Deactivated += (_, _) => { if (isOpen) CloseAnimated(null); };
+        PreviewKeyDown += OnKey;
+        PreviewMouseWheel += (_, e) => { ScrollBy(-e.Delta * 1.1); e.Handled = true; };
+        viewport.MouseLeftButtonUp += (_, e) => { if (e.OriginalSource == viewport) CloseAnimated(null); };
+        root.MouseLeftButtonUp += (_, e) => { if (e.OriginalSource == dim || e.OriginalSource == backdrop) CloseAnimated(null); };
+
+    }
+
+    // ---------------- top bar: search + grid/list ----------------
+
+    void BuildTopBar()
+    {
+        var bar = new Grid { VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 0, 18) };
+        var box = new Grid { Width = 420, Height = 36, HorizontalAlignment = HorizontalAlignment.Center };
+        box.Children.Add(new Border
+        {
+            CornerRadius = new CornerRadius(18),
+            Background = new SolidColorBrush(Color.FromArgb(0x2E, 255, 255, 255)),
+            BorderBrush = new LinearGradientBrush(Color.FromArgb(0x70, 255, 255, 255), Color.FromArgb(0x18, 255, 255, 255), 90),
+            BorderThickness = new Thickness(1),
+        });
+        var glass = new TextBlock { Text = "", FontFamily = (FontFamily)Application.Current.Resources["IconFont"], FontSize = 13, Opacity = 0.7, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(15, 1, 0, 0), IsHitTestVisible = false };
+        placeholder.Text = "Rechercher des apps";
+        placeholder.FontSize = 14;
+        placeholder.Opacity = 0.6;
+        placeholder.HorizontalAlignment = HorizontalAlignment.Left;
+        placeholder.VerticalAlignment = VerticalAlignment.Center;
+        placeholder.Margin = new Thickness(40, 0, 0, 1);
+        placeholder.IsHitTestVisible = false;
+        search.Background = Brushes.Transparent;
+        search.BorderThickness = new Thickness(0);
+        search.Foreground = Brushes.White;
+        search.CaretBrush = Brushes.White;
+        search.FontSize = 14;
+        search.Padding = new Thickness(38, 0, 14, 0);
+        search.VerticalContentAlignment = VerticalAlignment.Center;
+        search.FocusVisualStyle = null;
+        search.TextChanged += (_, _) => { placeholder.Visibility = search.Text.Length == 0 ? Visibility.Visible : Visibility.Hidden; Filter(); };
+        box.Children.Add(glass);
+        box.Children.Add(placeholder);
+        box.Children.Add(search);
+        bar.Children.Add(box);
+
+        // grid / list segmented control
+        var seg = new Border
+        {
+            CornerRadius = new CornerRadius(18), Padding = new Thickness(3), HorizontalAlignment = HorizontalAlignment.Center,
+            Margin = new Thickness(420 + 2 * 14 + 80, 0, 0, 0),
+            Background = new SolidColorBrush(Color.FromArgb(0x2E, 255, 255, 255)),
+            BorderBrush = new SolidColorBrush(Color.FromArgb(0x30, 255, 255, 255)), BorderThickness = new Thickness(1),
+        };
+        var sp = new StackPanel { Orientation = Orientation.Horizontal };
+        Segment(gridBtn, "", false);
+        Segment(listBtn, "", true);
+        sp.Children.Add(gridBtn);
+        sp.Children.Add(listBtn);
+        seg.Child = sp;
+        bar.Children.Add(seg);
+        content.Children.Add(bar);
+        MarkSegments();
+    }
+
+    void Segment(Border b, string glyph, bool list)
+    {
+        b.Width = 38; b.Height = 28; b.CornerRadius = new CornerRadius(14); b.Cursor = Cursors.Hand;
+        b.Child = new TextBlock { Text = glyph, FontFamily = (FontFamily)Application.Current.Resources["IconFont"], FontSize = 13, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        b.MouseLeftButtonUp += (_, e) => { e.Handled = true; if (listView == list) return; listView = list; MarkSegments(); offset = target = 0; Rebuild(); if (search.Text.Length > 0) Filter(); };
+    }
+
+    void MarkSegments()
+    {
+        gridBtn.Background = !listView ? new SolidColorBrush(Color.FromArgb(0x50, 255, 255, 255)) : Brushes.Transparent;
+        listBtn.Background = listView ? new SolidColorBrush(Color.FromArgb(0x50, 255, 255, 255)) : Brushes.Transparent;
+    }
+
+    // ---------------- animation ----------------
+
+    void Animate(bool open, Action done)
+    {
+        var dur = TimeSpan.FromMilliseconds(open ? 320 : 220);
+        IEasingFunction ease = open ? new CubicEase { EasingMode = EasingMode.EaseOut } : new QuadraticEase { EasingMode = EasingMode.EaseIn };
+        double from = open ? 0 : 1, to = open ? 1 : 0;
+        var fade = new DoubleAnimation(from, to, dur) { EasingFunction = ease };
+        if (done != null) fade.Completed += (_, _) => done();
+        backdrop.BeginAnimation(OpacityProperty, fade);
+        dim.BeginAnimation(OpacityProperty, new DoubleAnimation(from, to, dur) { EasingFunction = ease });
+        content.BeginAnimation(OpacityProperty, new DoubleAnimation(from, to, TimeSpan.FromMilliseconds(open ? 260 : 170)) { EasingFunction = ease });
+        double zFrom = open ? 0.94 : 1, zTo = open ? 1 : 0.96;
+        var z = new DoubleAnimation(zFrom, zTo, TimeSpan.FromMilliseconds(open ? 460 : 220))
+        { EasingFunction = open ? new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = 0.18 } : ease };
+        zoom.BeginAnimation(ScaleTransform.ScaleXProperty, z);
+        zoom.BeginAnimation(ScaleTransform.ScaleYProperty, z);
+    }
+
+    void CloseAnimated(Action after)
+    {
+        if (closing || !isOpen) return;
+        closing = true;
+        StopScroll();
+        Animate(open: false, () =>
+        {
+            // park off-screen instead of hiding, so the rasterized grid survives for the next opening
+            Native.SetWindowPos(Win.Handle(this), IntPtr.Zero, -32000, -32000, 0, 0, 0x1 | 0x4 | 0x10);
+            isOpen = false;
+            closing = false;
+            after?.Invoke();
+        });
+    }
+
+    // ---------------- smooth inertial scrolling ----------------
+
+    double MaxOffset => Math.Max(0, body.ActualHeight - viewport.ActualHeight + 30);
+
+    void ScrollBy(double dy)
+    {
+        target = Math.Clamp(target + dy, 0, MaxOffset);
+        thumbHold = 0.9;
+        if (!scrolling)
+        {
+            scrolling = true;
+            lastT = clock.Elapsed.TotalSeconds;
+            FrameRate.Acquire();
+            CompositionTarget.Rendering += OnFrame;
+        }
+    }
+
+    void StopScroll()
+    {
+        if (!scrolling) return;
+        scrolling = false;
+        CompositionTarget.Rendering -= OnFrame;
+        FrameRate.Release();
+    }
+
+    void OnFrame(object s, EventArgs e)
+    {
+        double t = clock.Elapsed.TotalSeconds, dt = Math.Clamp(t - lastT, 0, 0.05);
+        lastT = t;
+        offset += (target - offset) * (1 - Math.Exp(-dt * 13));
+        if (Math.Abs(target - offset) < 0.3) offset = target;
+        scrollY.Y = -Math.Round(offset * Screen.Scale) / Screen.Scale;
+        UpdateThumb();
+        thumbHold -= dt;
+        double want = thumbHold > 0 ? 1 : 0;
+        scrollThumb.Opacity += (want - scrollThumb.Opacity) * (1 - Math.Exp(-dt * 10));
+        if (offset == target && thumbHold <= 0 && scrollThumb.Opacity < 0.02) { scrollThumb.Opacity = 0; StopScroll(); }
+    }
+
+    void UpdateThumb()
+    {
+        double vh = viewport.ActualHeight, bh = Math.Max(body.ActualHeight, 1);
+        if (bh <= vh) { scrollThumb.Height = 0; return; }
+        double h = Math.Max(40, vh * vh / bh);
+        scrollThumb.Height = h;
+        Canvas.SetLeft(scrollThumb, viewport.ActualWidth - 14);
+        Canvas.SetTop(scrollThumb, (vh - h) * (offset / Math.Max(1, MaxOffset)));
+    }
+
+    // ---------------- input ----------------
+
+    void OnKey(object s, KeyEventArgs e)
+    {
+        switch (e.Key)
+        {
+            case Key.Escape:
+                if (search.Text.Length > 0) search.Text = ""; else CloseAnimated(null);
+                e.Handled = true; break;
+            case Key.Down: ScrollBy(140); e.Handled = true; break;
+            case Key.Up: ScrollBy(-140); e.Handled = true; break;
+            case Key.PageDown: ScrollBy(viewport.ActualHeight * 0.85); e.Handled = true; break;
+            case Key.PageUp: ScrollBy(-viewport.ActualHeight * 0.85); e.Handled = true; break;
+            case Key.Enter:
+                if (shown.Count > 0) Launch(shown[0]);
+                e.Handled = true; break;
+        }
+    }
+
+    /// <summary>Hides non-matching tiles (no rebuild: the grid stays cached, filtering is instant).</summary>
+    void Filter()
+    {
+        var q = search.Text.Trim();
+        shown = q.Length == 0 ? cache : cache.Where(a => a.Name.Contains(q, StringComparison.CurrentCultureIgnoreCase)).ToList();
+        var set = shown.ToHashSet();
+        foreach (var (app, tile) in gridTiles) tile.Visibility = set.Contains(app) ? Visibility.Visible : Visibility.Collapsed;
+        if (listPanel != null)
+            foreach (FrameworkElement el in listPanel.Children)
+                el.Visibility = el.Tag is LaunchApp a ? (set.Contains(a) ? Visibility.Visible : Visibility.Collapsed)
+                                                     : (q.Length == 0 ? Visibility.Visible : Visibility.Collapsed); // letter headers
+        offset = target = 0;
+        scrollY.Y = 0;
+        UpdateThumb();
+    }
+
+    void EnsureBuilt()
+    {
+        if (cache == null) cache = LoadApps();
+        if (built && builtMode == IconMode) return;
+        shown = cache;
+        Rebuild();
+        built = true;
+        builtMode = IconMode;
+    }
+
+    void Open()
+    {
+        var mon = Screen.Primary;
+        double sc = Screen.Scale;
+        try { shot.Source = Snapshot(new RECT { Left = mon.Left, Top = mon.Top, Right = mon.Right, Bottom = mon.Bottom - 1 }); } catch (Exception ex) { App.Log(ex); }
+        if (blurredWallpaper == null) try { PrepareBackdrop(); } catch (Exception ex) { App.Log(ex); }
+        backdrop.Source = blurredWallpaper;
+        if (IsLoaded) EnsureBuilt();
+        if (search.Text.Length > 0) search.Text = "";
+        offset = target = 0; scrollY.Y = 0;
+        content.Opacity = 0; backdrop.Opacity = 0; dim.Opacity = 0;
+        isOpen = true;
+        closing = false;
+        if (!IsVisible) { Left = -32000; Top = -32000; ShowActivated = false; Show(); }
+        var h = Win.Handle(this);
+        Native.SetWindowPos(h, new IntPtr(-1), mon.Left, mon.Top, mon.Width, mon.Height - 1, 0x10 | 0x40); // topmost, on screen
+        zoom.CenterX = ActualWidth / 2; zoom.CenterY = ActualHeight * 0.4;
+        // start the animation on the first frame actually presented, so it never begins "late" with a jump
+        EventHandler first = null;
+        first = (_, _) =>
+        {
+            CompositionTarget.Rendering -= first;
+            Animate(open: true, null);
+        };
+        CompositionTarget.Rendering += first;
+        Activate();
+        search.Focus();
+        Dispatcher.BeginInvoke(() => App.DockCtl?.BringToFront(), DispatcherPriority.ApplicationIdle);
+    }
+
+    // ---------------- content ----------------
+
+    void Rebuild()
+    {
+        body.Children.Clear();
+        double w = viewport.ActualWidth;
+        if (w <= 0) return;
+        double side = Math.Max(60, (w - 1180) / 2);
+        body.Width = w;
+        var mode = IconMode;
+        if (!listView)
+        {
+            double cellW = (w - 2 * side) / Cols;
+            double icon = Math.Round(Math.Min(84, cellW * 0.56));
+            var g = new UniformGrid { Columns = Cols, Margin = new Thickness(side, 28, side, 40) };
+            gridTiles.Clear();
+            foreach (var app in cache) { var t = Tile(app, icon, cellW, mode); gridTiles[app] = t; g.Children.Add(t); }
+            body.Children.Add(g);
+        }
+        else
+        {
+            var col = new StackPanel { Width = Math.Min(620, w - 2 * side), HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 6, 0, 40) };
+            listPanel = col;
+            char letter = '\0';
+            foreach (var app in cache)
+            {
+                char c = char.ToUpperInvariant(app.Name.FirstOrDefault(char.IsLetterOrDigit));
+                if (!char.IsLetter(c)) c = '#';
+                if (c != letter)
+                {
+                    letter = c;
+                    col.Children.Add(new TextBlock { Text = c.ToString(), FontSize = 13, FontWeight = FontWeights.SemiBold, Opacity = 0.6, Margin = new Thickness(12, 14, 0, 4) });
+                }
+                col.Children.Add(Row(app, mode));
+            }
+            body.Children.Add(col);
+        }
+        body.UpdateLayout();
+        UpdateThumb();
+    }
+
+    ImageSource IconFor(LaunchApp app, string mode, Image target)
+    {
+        var ready = mode == "original" ? null : IconStyler.TryGet("lp|" + app.Id, mode, 192);
+        if (ready == null) IconWorker.Request(() => StyledIcon(app, mode), i => target.Source = i);
+        return ready;
+    }
+
+    UIElement Tile(LaunchApp app, double icon, double cellW, string mode)
+    {
+        var img = new Image { Width = icon, Height = icon, Stretch = Stretch.Uniform };
+        RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
+        img.Source = IconFor(app, mode, img);
+        var label = new TextBlock
+        {
+            Text = app.Name, FontSize = 12, FontWeight = FontWeights.Medium, Foreground = Brushes.White,
+            TextTrimming = TextTrimming.CharacterEllipsis, TextAlignment = TextAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Center, MaxWidth = cellW * 0.9, Margin = new Thickness(0, 6, 0, 0),
+            Effect = new DropShadowEffect { BlurRadius = 5, ShadowDepth = 1, Direction = 270, Opacity = 0.5 },
+        };
+        var sp = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 10, 0, 16), Background = Brushes.Transparent, Cursor = Cursors.Hand };
+        sp.Children.Add(img);
+        sp.Children.Add(label);
+        Press(sp, img, app);
+        return sp;
+    }
+
+    UIElement Row(LaunchApp app, string mode)
+    {
+        var img = new Image { Width = 30, Height = 30, Stretch = Stretch.Uniform, Margin = new Thickness(0, 0, 12, 0) };
+        RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
+        img.Source = IconFor(app, mode, img);
+        var sp = new StackPanel { Orientation = Orientation.Horizontal };
+        sp.Children.Add(img);
+        sp.Children.Add(new TextBlock { Text = app.Name, FontSize = 13.5, VerticalAlignment = VerticalAlignment.Center });
+        var b = new Border { Child = sp, Padding = new Thickness(10, 5, 10, 5), CornerRadius = new CornerRadius(9), Background = Brushes.Transparent, Cursor = Cursors.Hand, Tag = app };
+        b.MouseEnter += (_, _) => b.Background = new SolidColorBrush(Color.FromArgb(0x26, 255, 255, 255));
+        b.MouseLeave += (_, _) => b.Background = Brushes.Transparent;
+        Press(b, img, app);
+        return b;
+    }
+
+    void Press(FrameworkElement el, Image img, LaunchApp app)
+    {
+        el.MouseLeftButtonDown += (_, e) => { img.Opacity = 0.55; e.Handled = true; };
+        el.MouseLeave += (_, _) => img.Opacity = 1;
+        el.MouseLeftButtonUp += (_, e) => { e.Handled = true; if (img.Opacity < 1) { img.Opacity = 1; Launch(app); } };
+    }
+
+    void Launch(LaunchApp app)
+    {
+        CloseAnimated(null);
+        Win.Run("explorer.exe", @"shell:AppsFolder\" + app.Id);
+    }
+}
