@@ -211,9 +211,6 @@ public partial class SettingsWindow : Window
             "Fine bordure neutre et barre de titre grise unie.");
         Switch("Réduire les fenêtres dans le Dock (effet d'échelle)", cfg.ScaleMinimize,
             v => { cfg.ScaleMinimize = v; Save(); if (v) MinimizeAnimator.Start(); else MinimizeAnimator.Stop(); });
-        Switch("Boutons rouge / jaune / vert (expérimental)", cfg.TrafficLights,
-            v => { cfg.TrafficLights = v; Save(); if (v) TrafficLights.Start(); else TrafficLights.Stop(); },
-            "À gauche sur les fenêtres classiques ; à droite sur les apps qui dessinent leur propre barre (navigateurs, VS Code).");
         Card("Transparence (outils tiers)");
         Note("Pour rendre les fenêtres elles-mêmes translucides : Mica For Everyone, ou Windhawk avec le mod « Translucent Windows ».");
         Buttons(("Installer Mica For Everyone", () => Appearance.WingetInstall("MicaForEveryone.MicaForEveryone"), false),

@@ -47,8 +47,8 @@ MacSkin est une app Windows native (C# / WPF) qui remplace la barre des tâches 
 - Nom de l'app au premier plan en gras, menus **Fichier / Édition / Présentation / Fenêtre / Aide** qui envoient les vrais raccourcis à l'app active.
 - Comportement macOS : premier clic pour ouvrir, puis **survol pour passer d'un menu à l'autre**, ouverture instantanée.
 - **Tray** intégré : les icônes de notification de toutes les apps, à droite (clic gauche / droit / survol transmis à l'app).
-- Menus déroulants animés pour le **Wi-Fi** (liste des réseaux), le **son**, la **batterie**.
-- **Centre de contrôle** : Wi-Fi, Bluetooth, mode sombre, luminosité, volume, recopie d'écran, ancrage, capture, et la **lecture en cours** (pochette, lecture/pause, suivant).
+- Menus déroulants animés pour le **Wi-Fi** (liste des réseaux), le **son** et la **batterie** (sur les PC portables).
+- **Centre de contrôle** : Wi-Fi, Bluetooth, mode sombre, volume, luminosité (écrans de portable), recopie d'écran, ancrage, capture, et la **lecture en cours** (pochette, précédent / lecture-pause / suivant).
 
 ### Dock
 - Loupe fluide qui s'étale depuis le curseur, étiquettes, points sous les apps ouvertes, rebond au lancement.
@@ -67,7 +67,7 @@ MacSkin est une app Windows native (C# / WPF) qui remplace la barre des tâches 
 - **Réduction dans le Dock** (effet d'échelle de macOS) et retour depuis l'icône.
 - Bordures fines neutres et barres de titre unies.
 - Menu macOS au **clic droit sur le bureau** (le clic droit sur une icône garde le menu Windows).
-- Boutons rouge / jaune / vert *(expérimental, désactivé par défaut)*.
+- Barre des tâches Windows masquée (le Dock et la barre des menus la remplacent), restaurable à tout moment.
 
 ### Performance
 - Animations synchronisées sur la **fréquence réelle de l'écran** (ex. 144 Hz au lieu des 60 i/s de WPF).
@@ -76,7 +76,7 @@ MacSkin est une app Windows native (C# / WPF) qui remplace la barre des tâches 
 
 ## 🚀 Installation
 
-**Prérequis** : Windows 11 (ou 10 récent) et le [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0).
+**Prérequis** : Windows 11 (seule version testée) et le [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0) pour compiler (il inclut le runtime *.NET 8 Desktop* nécessaire pour lancer l'app).
 
 ```powershell
 git clone https://github.com/vDAKK/MacSkin.git
@@ -116,7 +116,7 @@ Réglages et journal : `%APPDATA%\MacSkin\`.
 
 Ce que Windows ne permet pas de modifier depuis une app externe :
 - **Rayon des coins des fenêtres** fixé à 8 px par Windows 11 (et coins carrés sur les fenêtres agrandies).
-- Les apps qui dessinent **leur propre barre de titre** (navigateurs, VS Code, Discord…) gardent leurs onglets / logo à gauche : les feux ne peuvent pas y être placés à gauche sans masquer leur contenu.
+- **Boutons des fenêtres** : réduire / agrandir / fermer restent ceux de Windows. Beaucoup d'apps (navigateurs, VS Code, Discord…) dessinent elles-mêmes leur barre de titre, ce qui empêche de les remplacer proprement par des boutons façon macOS.
 - Pas d'effet « génie » : la réduction utilise l'effet d'échelle de macOS.
 - Un seul écran (l'écran principal) est géré pour l'instant.
 
@@ -129,7 +129,7 @@ Ce que Windows ne permet pas de modifier depuis une app externe :
 | `Launchpad.cs` | Vue *Apps* (pré-rendue, défilement inertiel, recherche) |
 | `Panels.cs` | Centre de contrôle et menus Wi-Fi / Son / Batterie, verre des menus |
 | `MacWindows.cs` | Effet d'échelle à la réduction (miniatures DWM) |
-| `TitleBars.cs` · `WindowStyler.cs` | Barres de titre et bordures des fenêtres |
+| `WindowStyler.cs` | Bordures et couleurs des barres de titre des fenêtres |
 | `Tray.cs` | Icônes de notification via ManagedShell |
 | `DesktopMenu.cs` | Menu du clic droit sur le bureau (hook souris bas niveau) |
 | `IconStyler.cs` · `IconWorker.cs` | Icônes squircle rendues hors du thread UI |

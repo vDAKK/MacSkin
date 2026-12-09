@@ -24,7 +24,6 @@ public sealed class Config
     public string IconStyle { get; set; } = "auto";       // auto | light | dark | original
     public bool TransparentMenuBar { get; set; } = true;  // macOS 26 style
     public bool StyleWindows { get; set; } = true;        // macOS-like window borders / title bars
-    public bool TrafficLights { get; set; } = false;      // red/yellow/green buttons on the active window
     public bool ScaleMinimize { get; set; } = true;       // minimize into the Dock (macOS scale effect)
     public bool DesktopMenu { get; set; } = true;         // macOS-style desktop right-click menu
     public bool MenuBarEnabled { get; set; } = true;

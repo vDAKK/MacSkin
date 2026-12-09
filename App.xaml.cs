@@ -60,7 +60,6 @@ public partial class App : Application
         if (!Cfg.MenuBarEnabled) Bar.SetBarEnabled(false);
         DockCtl = new Dock(Cfg);
         if (!Cfg.DockEnabled) DockCtl.SetEnabled(false);
-        if (Cfg.TrafficLights) TrafficLights.Start();
         if (Cfg.ScaleMinimize) MinimizeAnimator.Start();
         if (Cfg.DesktopMenu) MacSkin.DesktopMenu.Start();
 
@@ -108,7 +107,7 @@ public partial class App : Application
         if (quitting) return;
         quitting = true;
         SafeRestore();
-        try { WindowStyler.Stop(); TrafficLights.Stop(); MinimizeAnimator.Stop(); MacSkin.DesktopMenu.Stop(); } catch (Exception ex) { Log(ex); }
+        try { WindowStyler.Stop(); MinimizeAnimator.Stop(); MacSkin.DesktopMenu.Stop(); } catch (Exception ex) { Log(ex); }
         if (restoreLook) Appearance.RestoreWallpaper(Cfg);
         try { DockCtl?.Close(); Bar?.Close(); Tray.Stop(); } catch (Exception ex) { Log(ex); }
         Cfg.Save();

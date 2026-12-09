@@ -18,12 +18,6 @@ internal static class WindowStyler
     public static int CaptionColor => Theme.Dark ? 0x002D2B2B : 0x00ECECEC; // COLORREF of #2B2B2D / #ECECEC
     public static int TextColor => Theme.Dark ? 0x00E6E6E6 : 0x00262626;
 
-    public static void SetTitleHidden(IntPtr h, bool hidden)
-    {
-        if (!Enabled) return;
-        Set(h, DWMWA_TEXT, hidden ? CaptionColor : TextColor);
-    }
-
     public static void Start()
     {
         if (Enabled) return;
@@ -70,8 +64,7 @@ internal static class WindowStyler
         Set(h, DWMWA_CORNER, 2);                                    // round
         Set(h, DWMWA_BORDER, dark ? 0x00464646 : 0x00B8B8B8);       // COLORREF 0x00BBGGRR — thin neutral hairline like macOS
         Set(h, DWMWA_CAPTION, CaptionColor);
-        // when MacSkin draws the macOS title bar on top, the native title text is made invisible
-        Set(h, DWMWA_TEXT, TrafficLights.OwnsTitle(h) ? CaptionColor : TextColor);
+        Set(h, DWMWA_TEXT, TextColor);
     }
 
     static void Reset(IntPtr h)
