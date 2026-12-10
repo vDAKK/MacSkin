@@ -34,9 +34,14 @@ public partial class SettingsWindow : Window
 
     // ---------------- chrome ----------------
 
-    void Title_Down(object s, MouseButtonEventArgs e) { if (e.ButtonState == MouseButtonState.Pressed) DragMove(); }
-    void Close_Click(object s, MouseButtonEventArgs e) => Close();
-    void Min_Click(object s, MouseButtonEventArgs e) => WindowState = WindowState.Minimized;
+    // The traffic lights sit in the draggable title area: DragMove would swallow their click, so skip it there.
+    void Title_Down(object s, MouseButtonEventArgs e)
+    {
+        if (e.OriginalSource is System.Windows.Shapes.Ellipse) return;
+        if (e.ButtonState == MouseButtonState.Pressed) DragMove();
+    }
+    void Close_Click(object s, MouseButtonEventArgs e) { e.Handled = true; Close(); }
+    void Min_Click(object s, MouseButtonEventArgs e) { e.Handled = true; WindowState = WindowState.Minimized; }
 
     Border SideItem(string title, string glyph, string color)
     {
