@@ -33,12 +33,31 @@ internal static class Theme
         };
     }
 
-    /// <summary>SF Pro if the user installed it, otherwise the bundled Inter.</summary>
+    static readonly string[] Preferred = { "SF Pro Text", "SF Pro", "SF Pro Display" };
+
+    /// <summary>
+    /// SF Pro if the user has it — installed in Windows, or font files they put in %APPDATA%\MacSkin\Fonts
+    /// (MacSkin never ships Apple's fonts) — otherwise the bundled Inter.
+    /// </summary>
     static FontFamily PickFont()
     {
         var names = Fonts.SystemFontFamilies.Select(f => f.Source).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        foreach (var sf in new[] { "SF Pro Text", "SF Pro", "SF Pro Display" })
+        foreach (var sf in Preferred)
             if (names.Contains(sf)) return new FontFamily(sf + ", Segoe UI");
+
+        try
+        {
+            var dir = System.IO.Path.Combine(Config.Dir, "Fonts");
+            if (System.IO.Directory.Exists(dir))
+            {
+                var uri = new Uri(dir.TrimEnd('\\') + "\\");
+                var own = Fonts.GetFontFamilies(uri).Select(f => f.FamilyNames.Values.FirstOrDefault() ?? f.Source).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                foreach (var sf in Preferred)
+                    if (own.Contains(sf)) return new FontFamily(uri, "./#" + sf + ", Segoe UI");
+            }
+        }
+        catch (Exception ex) { App.Log(ex); }
+
         return new FontFamily(new Uri("pack://application:,,,/"), "./Fonts/#Inter, Segoe UI");
     }
 

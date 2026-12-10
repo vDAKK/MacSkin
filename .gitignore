@@ -11,3 +11,8 @@ app/
 *.suo
 Thumbs.db
 desktop.ini
+
+# Apple fonts: personal use only, never in the repository or releases
+Fonts/SF*
+Fonts/*.otf
+Fonts/*.OTF
