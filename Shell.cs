@@ -479,6 +479,49 @@ internal static class WindowTracker
 
     static readonly Dictionary<string, string> NameCache = new(StringComparer.OrdinalIgnoreCase);
 
+    // ---- apps run by a shared engine (Wakfu = Ankama\Wakfu\jre\bin\javaw.exe) ----
+
+    static readonly HashSet<string> Hosts = new(StringComparer.OrdinalIgnoreCase) { "javaw.exe", "java.exe", "pythonw.exe", "python.exe" };
+    static readonly HashSet<string> EngineFolders = new(StringComparer.OrdinalIgnoreCase) { "bin", "jre", "jdk", "runtime", "java", "lib", "jvm", "x64", "x86", "amd64", "server", "client", "scripts" };
+
+    /// <summary>True for java / python executables: the app is the program they run, not them.</summary>
+    public static bool IsHost(string path) => !string.IsNullOrEmpty(path) && Hosts.Contains(Path.GetFileName(path));
+
+    /// <summary>
+    /// The app's own folder above a bundled engine (…\Wakfu\jre\bin → …\Wakfu),
+    /// or null for a shared install (Program Files\Java, Python310…).
+    /// </summary>
+    public static string HostedHome(string path)
+    {
+        try
+        {
+            var dir = new DirectoryInfo(Path.GetDirectoryName(path));
+            while (dir?.Parent != null && (EngineFolders.Contains(dir.Name) || dir.Name.StartsWith("jdk", StringComparison.OrdinalIgnoreCase)
+                   || dir.Name.StartsWith("jre", StringComparison.OrdinalIgnoreCase)))
+                dir = dir.Parent;
+            if (dir == null) return null;
+            var n = dir.Name.ToLowerInvariant();
+            if (n.StartsWith("java") || n.StartsWith("python") || n.StartsWith("openjdk") || n.Contains("adoptium") || n.Contains("temurin")
+                || n is "program files" or "program files (x86)" or "programs" or "windowsapps") return null;
+            return dir.FullName;
+        }
+        catch { return null; }
+    }
+
+    /// <summary>Icon shipped in a hosted app's folder (icon.png, icon.ico, the first .ico…), or null.</summary>
+    public static string HostedIconFile(string path)
+    {
+        var home = HostedHome(path);
+        if (home == null) return null;
+        try
+        {
+            foreach (var n in new[] { "icon.png", "icon.ico", "logo.png", "app.ico", "app.png" })
+                if (File.Exists(Path.Combine(home, n))) return Path.Combine(home, n);
+            return Directory.EnumerateFiles(home, "*.ico").FirstOrDefault();
+        }
+        catch { return null; }
+    }
+
     public static string FriendlyName(string path)
     {
         if (string.IsNullOrEmpty(path)) return "";
@@ -486,6 +529,7 @@ internal static class WindowTracker
         lock (NameCache) if (NameCache.TryGetValue(path, out n)) return n;
         string file = Path.GetFileName(path);
         if (file.Equals("explorer.exe", StringComparison.OrdinalIgnoreCase)) n = "Explorateur";
+        else if (IsHost(path) && HostedHome(path) is string home) n = Path.GetFileName(home);
         else
         {
             try
@@ -519,6 +563,45 @@ internal static class IconLoader
 
     /// <summary>Not cached: for one-shot uses (Launchpad keeps only the styled result).</summary>
     public static ImageSource GetUncached(string parsingName, int size) => string.IsNullOrEmpty(parsingName) ? null : Load(parsingName, size);
+
+    /// <summary>An image file itself (not its file-type icon): png / ico shipped with an app.</summary>
+    public static ImageSource FromFile(string file)
+    {
+        try
+        {
+            var bi = new System.Windows.Media.Imaging.BitmapImage();
+            bi.BeginInit();
+            bi.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;
+            bi.UriSource = new Uri(file);
+            bi.EndInit();
+            bi.Freeze();
+            return bi;
+        }
+        catch { return null; }
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr h, uint msg, IntPtr w, IntPtr l, uint flags, uint timeout, out IntPtr result);
+    [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "GetClassLongPtrW")] static extern IntPtr GetClassLongPtr(IntPtr h, int i);
+
+    /// <summary>The icon a window shows in its title bar (big one first).</summary>
+    public static ImageSource FromWindow(IntPtr hwnd)
+    {
+        try
+        {
+            IntPtr icon = IntPtr.Zero;
+            foreach (int kind in new[] { 1, 2, 0 }) // ICON_BIG, ICON_SMALL2, ICON_SMALL
+            {
+                SendMessageTimeout(hwnd, 0x7F, new IntPtr(kind), IntPtr.Zero, 0x2, 100, out icon); // WM_GETICON
+                if (icon != IntPtr.Zero) break;
+            }
+            if (icon == IntPtr.Zero) icon = GetClassLongPtr(hwnd, -14); // GCLP_HICON
+            if (icon == IntPtr.Zero) return null;
+            var src = System.Windows.Interop.Imaging.CreateBitmapSourceFromHIcon(icon, Int32Rect.Empty, System.Windows.Media.Imaging.BitmapSizeOptions.FromEmptyOptions());
+            src.Freeze();
+            return src;
+        }
+        catch { return null; }
+    }
 
     static ImageSource Load(string name, int size)
     {

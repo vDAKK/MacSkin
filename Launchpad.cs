@@ -95,7 +95,12 @@ internal sealed class Launchpad : Window
         else IconWorker.Request(() => StyledIcon(app, mode), i => img.Source = i);
     }
 
-    public static void Run(LaunchApp app) => Win.Run("explorer.exe", @"shell:AppsFolder\" + app.Id);
+    public static void Run(LaunchApp app)
+    {
+        // apps found outside the Start menu (registered browsers) are an exe path, not an AppsFolder id
+        if (System.IO.Path.IsPathRooted(app.Id) && File.Exists(app.Id)) Win.Run(app.Id);
+        else Win.Run("explorer.exe", @"shell:AppsFolder\" + app.Id);
+    }
 
     /// <summary>Display name of a packaged app ("Bloc-notes" instead of "Notepad.exe").</summary>
     public static string NameForAumid(string aumid) =>
@@ -166,12 +171,18 @@ internal sealed class Launchpad : Window
     {
         ImageSource raw;
         if (SpecialIcons.IsSettings(app.Id)) raw = SpecialIcons.Gear();
-        else if (app.Id.Contains("://")) raw = null; // steam:// etc.: no icon available → letter tile
         else
         {
-            // the executable itself gives the real, high-resolution icon; the shell item is the fallback
-            var file = ResolveId(app.Id);
-            raw = (file != null ? IconLoader.GetUncached(file, 128) : null) ?? IconLoader.GetUncached(@"shell:AppsFolder\" + app.Id, 128);
+            // the executable itself gives the real, high-resolution icon; then the Start-menu shortcut's
+            // icon (its icon file, else its target: Cursor, Play Games titles…); the shell item last
+            var file = app.Id.Contains("://") ? null : ResolveId(app.Id);
+            raw = file != null ? IconLoader.GetUncached(file, 128) : null;
+            if (raw == null && shortcuts.TryGetValue(app.Name, out var all) && all.FirstOrDefault(Alive) is Shortcut sc)
+            {
+                if (sc.Icon != null && File.Exists(sc.Icon)) raw = IconLoader.GetUncached(sc.Icon, 128);
+                if (raw == null && sc.Target != null && File.Exists(sc.Target)) raw = IconLoader.GetUncached(sc.Target, 128);
+            }
+            if (raw == null && !app.Id.Contains("://")) raw = IconLoader.GetUncached(@"shell:AppsFolder\" + app.Id, 128);
             if (raw is BitmapSource bmp && IsGenericIcon(bmp)) raw = null; // blank "unknown file" page → letter tile instead
         }
         return IconStyler.Style("lp|" + app.Id, raw ?? Icons.Fallback(app.Name), mode, 192);
@@ -199,30 +210,148 @@ internal sealed class Launchpad : Window
 
     // ---------------- app list ----------------
 
+    // Not applications: developer consoles, documentation, uninstallers, updaters, crash reporters…
+    static readonly string[] JunkNames =
+    {
+        "uninstall", "désinstall", "desinstall", "readme", "lisez", "help", "aide ", "documentation", "release notes",
+        "website", "site web", "license", "licence", "à propos", "a propos", "about ", "verifier", "debug", "sdk ",
+        "manual", "manuel", "changelog", "what's new", "nouveautés",
+        // Visual Studio / SDK consoles and tools
+        " for vs", " pour vs", "developer powershell", "developer command prompt", "command prompt",
+        "software development kit", "app cert kit", "samples for ", "tools for desktop", "tools for windows store",
+        "module docs", "faqs", "install additional tools", "reload configuration", "start adb server",
+        // maintenance helpers
+        "error reporter", "rapport d’erreurs", "rapport d'erreurs", "report a problem", "updater",
+        "reset preferences", "git cmd", "skinned",
+    };
+
+    // documents, links and bare consoles listed in the Start menu
+    static readonly string[] JunkExtensions = { ".chm", ".txt", ".html", ".htm", ".url", ".pdf", ".md", ".bat", ".cmd" };
+    static readonly string[] Consoles = { "python.exe", "node.exe", "nvm.exe", "java.exe", "javaw.exe" };
+
+    static bool IsJunk(string name, string id)
+    {
+        if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(id) || name.StartsWith("@")) return true;
+        if (id.StartsWith("http", StringComparison.OrdinalIgnoreCase) || id.StartsWith("file:", StringComparison.OrdinalIgnoreCase)) return true;
+        if (name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".txt", StringComparison.OrdinalIgnoreCase)) return true;
+        if (JunkExtensions.Any(e => id.EndsWith(e, StringComparison.OrdinalIgnoreCase))) return true;
+        if (Consoles.Any(c => id.EndsWith("\\" + c, StringComparison.OrdinalIgnoreCase))) return true;
+        var low = name.ToLowerInvariant();
+        return JunkNames.Any(j => low.Contains(j));
+    }
+
+    sealed record Shortcut(string Target, string Icon);
+    static Dictionary<string, List<Shortcut>> shortcuts = new(StringComparer.OrdinalIgnoreCase);
+
+    static bool Alive(Shortcut sc) => (sc.Target != null && File.Exists(sc.Target)) || (sc.Icon != null && File.Exists(sc.Icon));
+
+    /// <summary>Start-menu shortcuts by name: their target and icon file.</summary>
+    static void LoadShortcuts()
+    {
+        var map = new Dictionary<string, List<Shortcut>>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            dynamic ws = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
+            foreach (var root in new[]
+            {
+                Environment.GetFolderPath(Environment.SpecialFolder.Programs),
+                Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms),
+            })
+            {
+                if (!Directory.Exists(root)) continue;
+                foreach (var lnk in Directory.EnumerateFiles(root, "*.lnk", SearchOption.AllDirectories))
+                {
+                    var name = System.IO.Path.GetFileNameWithoutExtension(lnk);
+                    try
+                    {
+                        dynamic sc = ws.CreateShortcut(lnk);
+                        string target = sc.TargetPath, icon = sc.IconLocation;
+                        if (!string.IsNullOrEmpty(icon)) { int comma = icon.LastIndexOf(','); if (comma > 0) icon = icon[..comma]; icon = Environment.ExpandEnvironmentVariables(icon); }
+                        if (!map.TryGetValue(name, out var same)) map[name] = same = new List<Shortcut>();
+                        same.Add(new Shortcut(string.IsNullOrEmpty(target) ? null : target, string.IsNullOrEmpty(icon) ? null : icon));
+                    }
+                    catch { }
+                }
+            }
+        }
+        catch (Exception ex) { App.Log(ex); }
+        shortcuts = map;
+    }
+
+    /// <summary>
+    /// Leftover of an uninstalled app: a link whose scheme no app handles any more (googleplaygames://),
+    /// or a shortcut whose program and icon are both gone (Android apps after removing WSA).
+    /// </summary>
+    static bool IsOrphan(string name, string id)
+    {
+        int sep = id.IndexOf("://", StringComparison.Ordinal);
+        if (sep > 0)
+        {
+            using var k = Microsoft.Win32.Registry.ClassesRoot.OpenSubKey(id[..sep]);
+            return k == null;
+        }
+        // several shortcuts can share a name (an old Android "Firefox" and the real one): orphan only if all are dead
+        if (!shortcuts.TryGetValue(name, out var all) || all.Any(sc => sc.Target == null)) return false;
+        return !all.Any(Alive);
+    }
+
     static List<LaunchApp> LoadApps()
     {
         var list = new List<LaunchApp>();
         var type = Type.GetTypeFromProgID("Shell.Application");
         dynamic shell = Activator.CreateInstance(type);
         dynamic folder = shell.NameSpace("shell:AppsFolder");
-        string[] junk =
-        {
-            "uninstall", "désinstall", "desinstall", "readme", "lisez", "help", "aide ", "documentation", "release notes",
-            "website", "site web", "license", "licence", "à propos", "a propos", "about ", "verifier", "debug", "sdk ",
-            "manual", "manuel", "changelog", "what's new", "nouveautés",
-        };
+        LoadShortcuts();
         foreach (dynamic item in (IEnumerable)folder.Items())
         {
             string name = item.Name, id = item.Path;
-            if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(id)) continue;
-            if (id.StartsWith("http", StringComparison.OrdinalIgnoreCase) || name.StartsWith("@")) continue;
-            if (name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".txt", StringComparison.OrdinalIgnoreCase)) continue;
-            var low = name.ToLowerInvariant();
-            if (junk.Any(j => low.Contains(j))) continue;
+            if (IsJunk(name, id) || IsOrphan(name, id)) continue;
             list.Add(new LaunchApp(name, id));
         }
+        AddRegisteredBrowsers(list);
         return list.GroupBy(a => a.Name).Select(g => g.First())
                    .OrderBy(a => a.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
+    }
+
+    /// <summary>
+    /// Browsers registered with Windows but without a Start-menu shortcut (Brave when its shortcut
+    /// was removed) are added from Clients\StartMenuInternet, unless already listed.
+    /// </summary>
+    static void AddRegisteredBrowsers(List<LaunchApp> list)
+    {
+        // "Google Chrome" = "Chrome", "Mozilla Firefox" = "Firefox"… (letters and digits only)
+        static string Norm(string n)
+        {
+            n = string.Join(" ", n.ToLowerInvariant().Split((char[])null, StringSplitOptions.RemoveEmptyEntries)); // any space, incl. non-breaking
+            foreach (var w in new[] { "microsoft ", "mozilla ", "google ", " browser", " navigateur" }) n = n.Replace(w, "");
+            return new string(n.Where(char.IsLetterOrDigit).ToArray());
+        }
+        var names = list.Select(a => Norm(a.Name)).ToHashSet();
+        var paths = list.Select(a => ResolveId(a.Id)).Where(p => p != null).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var hive in new[] { Microsoft.Win32.Registry.LocalMachine, Microsoft.Win32.Registry.CurrentUser })
+        {
+            try
+            {
+                using var root = hive.OpenSubKey(@"SOFTWARE\Clients\StartMenuInternet");
+                if (root == null) continue;
+                foreach (var sub in root.GetSubKeyNames())
+                {
+                    using var k = root.OpenSubKey(sub);
+                    string name = k?.GetValue(null) as string;
+                    string cmd = k?.OpenSubKey(@"shell\open\command")?.GetValue(null) as string;
+                    if (string.IsNullOrWhiteSpace(cmd)) continue;
+                    string exe = cmd.StartsWith("\"") ? cmd[1..cmd.IndexOf('"', 1)] : cmd.Split(' ')[0];
+                    if (!File.Exists(exe) || exe.Contains(@"\Internet Explorer\", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (string.IsNullOrWhiteSpace(name) || name.StartsWith("@")) name = WindowTracker.FriendlyName(exe);
+                    name = name.Replace(" Browser", "").Trim();
+                    if (paths.Contains(exe) || names.Contains(Norm(name))) continue;
+                    list.Add(new LaunchApp(name, exe));
+                    names.Add(Norm(name));
+                    paths.Add(exe);
+                }
+            }
+            catch (Exception ex) { App.Log(ex); }
+        }
     }
 
     // ---------------- backdrop: blurred wallpaper (rendered small, blur hides the upscale) ----------------
@@ -718,6 +847,6 @@ internal sealed class Launchpad : Window
     void Launch(LaunchApp app)
     {
         CloseAnimated(null);
-        Win.Run("explorer.exe", @"shell:AppsFolder\" + app.Id);
+        Run(app);
     }
 }

@@ -23,6 +23,7 @@ internal sealed class DockItem
     public Ellipse Dot;
     public Rectangle Sep;
     public double Scale = 1, Presence, TargetPresence = 1, BounceStart = -1, Bounce;
+    public IntPtr IconWindow; // running window, for apps whose exe is a shared engine (java…)
     public bool Attention;
     public double X, W, BaseCenter, BaseW;
     public bool Running => Windows.Count > 0;
@@ -430,7 +431,7 @@ internal sealed class Dock
             if (next.Any(i => i.Key.Equals(path, StringComparison.OrdinalIgnoreCase))) continue;
             var first = ws[0];
             string name = names.TryGetValue(path, out var nm) ? nm : WindowTracker.FriendlyName(path);
-            next.Add(Create(DockKind.App, path, path, name, first.Aumid));
+            next.Add(Create(DockKind.App, path, path, name, first.Aumid, first.Hwnd));
         }
         next.Add(Ensure(separator));
         next.Add(Ensure(trash));
@@ -473,9 +474,9 @@ internal sealed class Dock
         return it;
     }
 
-    DockItem Create(DockKind kind, string key, string path, string name, string aumid)
+    DockItem Create(DockKind kind, string key, string path, string name, string aumid, IntPtr window = default)
     {
-        var it = new DockItem { Kind = kind, Key = key, Path = path, Name = name ?? WindowTracker.FriendlyName(path), Aumid = aumid };
+        var it = new DockItem { Kind = kind, Key = key, Path = path, Name = name ?? WindowTracker.FriendlyName(path), Aumid = aumid, IconWindow = window };
         BuildViews(it);
         return it;
     }
@@ -551,7 +552,7 @@ internal sealed class Dock
     /// <summary>Icon is fetched and styled off the UI thread; it fades in with the item's grow animation.</summary>
     void LoadIcon(DockItem it)
     {
-        var kind = it.Kind; var path = it.Path; var aumid = it.Aumid; var name = it.Name;
+        var kind = it.Kind; var path = it.Path; var aumid = it.Aumid; var name = it.Name; var window = it.IconWindow;
         var key = (aumid ?? it.Key) + "|" + kind;
         var style = cfg.IconStyle ?? "auto";
         IconWorker.Request(() =>
@@ -561,6 +562,9 @@ internal sealed class Dock
                 DockKind.Launchpad => Icons.Launchpad(),
                 DockKind.Trash => IconLoader.Get(path),
                 _ when SpecialIcons.IsSettings(path) || SpecialIcons.IsSettings(aumid) => SpecialIcons.Gear(),
+                // java / python games: their own icon (shipped file, else the window's), not the engine's
+                _ when WindowTracker.IsHost(path) => (WindowTracker.HostedIconFile(path) is string f ? IconLoader.FromFile(f) : null)
+                                                     ?? (window != IntPtr.Zero ? IconLoader.FromWindow(window) : null) ?? IconLoader.Get(path),
                 _ => (aumid != null ? IconLoader.Get(@"shell:AppsFolder\" + aumid) : null) ?? IconLoader.Get(path),
             };
             return IconStyler.Style(key, raw ?? Icons.Fallback(name), style);
