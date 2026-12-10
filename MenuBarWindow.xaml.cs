@@ -383,7 +383,7 @@ public partial class MenuBarWindow : Window
     void LoadAppMenus(IntPtr hwnd, string path)
     {
         int token = ++menuToken;
-        if (hwnd == IntPtr.Zero || !App.Cfg.AppMenus) { ShowAppMenus(null); return; }
+        if (hwnd == IntPtr.Zero || !App.Cfg.AppMenus || !AppMenus.Allowed(hwnd, path)) { ShowAppMenus(null); return; }
         List<AppMenuTitle> w32 = null;
         try { w32 = AppMenus.ReadWin32(hwnd); } catch (Exception ex) { App.Log(ex); }
         if (w32 != null) { ShowAppMenus(w32); return; }

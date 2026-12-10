@@ -150,9 +150,30 @@ internal static class AppMenus
     // assumes a screen reader. Only probe the Electron editors whose menu bar we want; skip other Chromium windows.
     static readonly string[] ChromiumAllowed = { "code", "code - insiders", "cursor", "vscodium", "windsurf", "kiro", "trae" };
 
+    // Games never have a menu bar, and their anti-cheat can take a UI Automation client for a bot
+    // (Dofus refused to start while it was being probed): never touch them.
+    static readonly string[] GameClasses = { "UnityWndClass", "UnrealWindow", "SDL_app", "GLFW30", "CryENGINE", "LaunchUnrealUWindowsClient", "Valve001" };
+    static readonly string[] GameFolders =
+    {
+        @"\ankama\", @"\ankama launcher", @"\steamapps\", @"\epic games\", @"\riot games\", @"\battle.net\", @"\xboxgames\",
+        @"\ea games\", @"\electronic arts\", @"\ubisoft\", @"\gog galaxy\", @"\rockstar games\", @"\curseforge\", @"\minecraft",
+    };
+
+    static bool IsGame(IntPtr hwnd, string path)
+    {
+        var cls = Win.Class(hwnd);
+        if (GameClasses.Any(c => cls.StartsWith(c, StringComparison.OrdinalIgnoreCase))) return true;
+        var p = path.ToLowerInvariant();
+        return GameFolders.Any(p.Contains);
+    }
+
+    /// <summary>False for windows whose menus must not be read at all (games: not even their Win32 menu).</summary>
+    public static bool Allowed(IntPtr hwnd, string path) => string.IsNullOrEmpty(path) || !IsGame(hwnd, path);
+
     public static bool CanProbe(IntPtr hwnd, string path)
     {
         if (string.IsNullOrEmpty(path)) return false;
+        if (IsGame(hwnd, path)) return false;
         var exe = System.IO.Path.GetFileNameWithoutExtension(path).ToLowerInvariant();
         if (exe is "explorer" or "applicationframehost" or "searchhost" or "startmenuexperiencehost" or "shellexperiencehost") return false;
         if (Win.Class(hwnd).StartsWith("Chrome_WidgetWin", StringComparison.Ordinal)) return ChromiumAllowed.Contains(exe);
