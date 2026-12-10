@@ -21,8 +21,17 @@ public partial class MenuBarWindow : Window
     readonly DispatcherTimer clockTimer, slowTimer;
     string currentPath;
 
-    public MenuBarWindow()
+    /// <summary>The display this bar belongs to (macOS: one menu bar per display).</summary>
+    internal Screen.Display Display { get; private set; }
+    /// <summary>The bar of the primary display: owns the shell hook and the Spotlight shortcut.</summary>
+    public bool IsMain => Display.IsPrimary;
+    double Scale => Screen.Info(Display.Handle).Scale;
+
+    public MenuBarWindow() : this(Screen.PrimaryDisplay) { }
+
+    internal MenuBarWindow(Screen.Display display)
     {
+        Display = display;
         InitializeComponent();
         SourceInitialized += OnInit;
         // fires right after each minute change (the clock shows minutes only)
@@ -30,9 +39,13 @@ public partial class MenuBarWindow : Window
         clockTimer.Tick += (_, _) => { UpdateClock(); clockTimer.Interval = TimeSpan.FromMilliseconds(60000 - DateTime.Now.Second * 1000 - DateTime.Now.Millisecond + 30); };
         clockTimer.Interval = TimeSpan.FromMilliseconds(60000 - DateTime.Now.Second * 1000 - DateTime.Now.Millisecond + 30);
         slowTimer = new DispatcherTimer(TimeSpan.FromSeconds(20), DispatcherPriority.Background, (_, _) => { UpdateBattery(); UpdateNetwork(); AudioControl.Watch(); }, Dispatcher);
-        NetworkChange.NetworkAvailabilityChanged += (_, _) => Dispatcher.BeginInvoke(UpdateNetwork);
-        NetworkChange.NetworkAddressChanged += (_, _) => Dispatcher.BeginInvoke(UpdateNetwork);
+        NetworkChange.NetworkAvailabilityChanged += OnNetAvailability;
+        NetworkChange.NetworkAddressChanged += OnNetAddress;
     }
+
+    void OnNetAvailability(object s, NetworkAvailabilityEventArgs e) => Dispatcher.BeginInvoke(UpdateNetwork);
+    void OnNetAddress(object s, EventArgs e) => Dispatcher.BeginInvoke(UpdateNetwork);
+    void OnAudioChanged() => Dispatcher.BeginInvoke(UpdateVolumeIcon);
 
     void OnInit(object s, EventArgs e)
     {
@@ -42,20 +55,14 @@ public partial class MenuBarWindow : Window
         ApplyBlur();
         Theme.Changed += ApplyBlur;
 
-        appBar = new AppBar(this, AppBar.ABE_TOP);
-        appBar.Positioned += r => Win.Move(h, r.Left, r.Top, r.Width, (int)Math.Round(BarHeight * Screen.Scale));
-        appBar.FullScreen += reported =>
-        {
-            // The shell also reports our own full-screen overlays (Launchpad, minimize effect): verify.
-            bool fs = reported && IsRealFullscreen();
-            if (BarEnabled) Native.ShowWindow(h, fs ? 0 : 8);
-            App.DockCtl?.SetFullscreen(fs);
-        };
-        appBar.SetThickness((int)Math.Round(BarHeight * Screen.Scale));
+        appBar = new AppBar(this, AppBar.ABE_TOP) { Monitor = () => Display.Bounds };
+        appBar.Positioned += r => Win.Move(h, r.Left, r.Top, r.Width, (int)Math.Round(BarHeight * Scale));
+        appBar.FullScreen += _ => CheckFullscreen();
+        appBar.SetThickness((int)Math.Round(BarHeight * Scale));
 
         // Shell hook: window created/destroyed (faster Dock updates) and "flash" requests (attention bounce)
         uint shellMsg = Native.RegisterWindowMessage("SHELLHOOK");
-        Native.RegisterShellHookWindow(h);
+        if (IsMain) Native.RegisterShellHookWindow(h);
         System.Windows.Interop.HwndSource.FromHwnd(h).AddHook((IntPtr hw, int msg, IntPtr w, IntPtr l, ref bool handled) =>
         {
             if (msg == 0x0312 && w.ToInt32() == HotkeySpotlight) { MacPanel.Current?.CloseAnimated(); Spotlight.Toggle(); handled = true; return IntPtr.Zero; } // WM_HOTKEY
@@ -68,21 +75,32 @@ public partial class MenuBarWindow : Window
             return IntPtr.Zero;
         });
 
-        SetSpotlightHotkey(App.Cfg.SpotlightHotkey);
+        if (IsMain) SetSpotlightHotkey(App.Cfg.SpotlightHotkey);
         fgDelegate = OnForeground;
         hook = Native.SetWinEventHook(3, 3, IntPtr.Zero, fgDelegate, 0, 0, 0x2); // EVENT_SYSTEM_FOREGROUND, skip own process
         OnForeground(IntPtr.Zero, 3, Native.GetForegroundWindow(), 0, 0, 0, 0);
 
         UpdateClock(); UpdateBattery(); UpdateNetwork();
         clockTimer.Start(); slowTimer.Start();
-        AudioControl.Changed += () => Dispatcher.BeginInvoke(UpdateVolumeIcon);
+        AudioControl.Changed += OnAudioChanged;
         AudioControl.Watch();
         UpdateVolumeIcon();
-        Microsoft.Win32.SystemEvents.DisplaySettingsChanged += (_, _) => Dispatcher.BeginInvoke(() =>
-        {
-            appBar.SetThickness((int)Math.Round(BarHeight * Screen.Scale));
-            App.DockCtl?.ApplyConfig();
-        });
+    }
+
+    /// <summary>Display settings changed (same layout): re-reserve the strip with the display's current DPI.</summary>
+    internal void Relayout(Screen.Display display)
+    {
+        Display = display;
+        if (BarEnabled) appBar?.SetThickness((int)Math.Round(BarHeight * Scale));
+    }
+
+    /// <summary>A full-screen app on this display (game, video) hides its menu bar, like macOS.</summary>
+    void CheckFullscreen()
+    {
+        // The shell also reports our own overlays (Apps, minimize effect): verify on this display.
+        bool fs = Screen.HasFullscreenApp(Display.Bounds);
+        if (BarEnabled) Native.ShowWindow(h, fs ? 0 : 8);
+        App.DockCtl?.SetFullscreen(Display.Bounds, fs);
     }
 
     const int HotkeySpotlight = 1;
@@ -97,17 +115,6 @@ public partial class MenuBarWindow : Window
         bool ok = RegisterHotKey(h, HotkeySpotlight, 0x0001 | 0x4000, 0x20); // MOD_ALT | MOD_NOREPEAT, VK_SPACE
         if (!ok) App.Log("Alt+Espace déjà utilisé par une autre app : raccourci Spotlight non enregistré");
         return ok;
-    }
-
-    static bool IsRealFullscreen()
-    {
-        var fg = Native.GetForegroundWindow();
-        if (fg == IntPtr.Zero) return false;
-        Native.GetWindowThreadProcessId(fg, out uint pid);
-        if (pid == (uint)Environment.ProcessId) return false;
-        if (Win.Class(fg) is "Progman" or "WorkerW") return false;
-        var mon = Screen.Primary;
-        return Native.GetWindowRect(fg, out var r) && r.Left <= mon.Left && r.Top <= mon.Top && r.Right >= mon.Right && r.Bottom >= mon.Bottom;
     }
 
     public void ApplyBlur()
@@ -133,6 +140,11 @@ public partial class MenuBarWindow : Window
         clockTimer.Stop(); slowTimer.Stop();
         if (hook != IntPtr.Zero) Native.UnhookWinEvent(hook);
         appBar?.Unregister();
+        if (IsMain) { UnregisterHotKey(h, HotkeySpotlight); Native.DeregisterShellHookWindow(h); }
+        Theme.Changed -= ApplyBlur;
+        AudioControl.Changed -= OnAudioChanged;
+        NetworkChange.NetworkAvailabilityChanged -= OnNetAvailability;
+        NetworkChange.NetworkAddressChanged -= OnNetAddress;
         base.OnClosed(e);
     }
 
@@ -147,6 +159,7 @@ public partial class MenuBarWindow : Window
             target = IntPtr.Zero;
             SetAppName("Explorateur", null);
             LoadAppMenus(IntPtr.Zero, null);
+            SetActive(Screen.AtCursor.Handle == Display.Handle);
         }
         else if (!WindowTracker.IsShellSurface(hwnd))
         {
@@ -158,8 +171,18 @@ public partial class MenuBarWindow : Window
             if (string.IsNullOrEmpty(name) || name.Equals("Application Frame Host", StringComparison.OrdinalIgnoreCase)) name = Win.Title(hwnd);
             SetAppName(name, path);
             LoadAppMenus(hwnd, path);
+            SetActive(Screen.FromWindow(hwnd).Handle == Display.Handle);
         }
-        App.DockCtl?.RefreshSoon();
+        CheckFullscreen();
+        if (IsMain) App.DockCtl?.RefreshSoon();
+    }
+
+    /// <summary>macOS: the menu bar of the display with the active app is solid, the others are dimmed.</summary>
+    void SetActive(bool active)
+    {
+        double to = active ? 1 : 0.5;
+        if (Math.Abs(BarContent.Opacity - to) < 0.01) return;
+        BarContent.BeginAnimation(OpacityProperty, new DoubleAnimation(to, TimeSpan.FromMilliseconds(160)));
     }
 
     void SetAppName(string name, string path)
@@ -394,7 +417,9 @@ public partial class MenuBarWindow : Window
     // ---------------- the active app's own menus ----------------
 
     int menuToken;
-    readonly Dictionary<IntPtr, (DateTime At, List<AppMenuTitle> Menus)> uiaCache = new();
+    // shared by every display's bar: one UI Automation read per window
+    static readonly Dictionary<IntPtr, (DateTime At, List<AppMenuTitle> Menus)> uiaCache = new();
+    static readonly Dictionary<IntPtr, Task<List<AppMenuTitle>>> uiaPending = new();
 
     /// <summary>
     /// Shows the real menus of the active app (Win32 menu bar, or one found with UI Automation),
@@ -410,31 +435,43 @@ public partial class MenuBarWindow : Window
         if (!AppMenus.CanProbe(hwnd, path)) { ShowAppMenus(null); return; }
         if (uiaCache.TryGetValue(hwnd, out var c) && (DateTime.Now - c.At).TotalSeconds < 45) { ShowAppMenus(c.Menus); return; }
         ShowAppMenus(null);
-        string exe = System.IO.Path.GetFileName(path).ToLowerInvariant();
-        Task.Run(() =>
+        _ = AwaitUiaMenus(hwnd, path, token);
+    }
+
+    async Task AwaitUiaMenus(IntPtr hwnd, string path, int token)
+    {
+        // the other displays' bars ask for the same window at the same moment: share one read
+        if (!uiaPending.TryGetValue(hwnd, out var task))
         {
-            List<AppMenuTitle> found = null;
-            try { found = AppMenus.ReadUia(hwnd); } catch (Exception ex) { Debug.WriteLine(ex); }
-            Dispatcher.BeginInvoke(() =>
+            string exe = System.IO.Path.GetFileName(path).ToLowerInvariant();
+            task = ReadUiaMenus(hwnd, exe);
+            uiaPending[hwnd] = task;
+        }
+        var found = await task;
+        uiaPending.Remove(hwnd);
+        if (token == menuToken && found != null) ShowAppMenus(found);
+    }
+
+    static async Task<List<AppMenuTitle>> ReadUiaMenus(IntPtr hwnd, string exe)
+    {
+        List<AppMenuTitle> found = null;
+        try { found = await Task.Run(() => AppMenus.ReadUia(hwnd)); } catch (Exception ex) { Debug.WriteLine(ex); }
+        if (found != null)
+        {
+            // remember the titles: the app may hide its menu bar later (shown again with Alt)
+            var titles = found.Select(m => m.Title).ToList();
+            if (!App.Cfg.MenuTitles.TryGetValue(exe, out var known) || !known.SequenceEqual(titles))
             {
-                if (found != null)
-                {
-                    // remember the titles: the app may hide its menu bar later (shown again with Alt)
-                    var titles = found.Select(m => m.Title).ToList();
-                    if (!App.Cfg.MenuTitles.TryGetValue(exe, out var known) || !known.SequenceEqual(titles))
-                    {
-                        App.Cfg.MenuTitles[exe] = titles;
-                        App.Cfg.Save();
-                    }
-                }
-                else if (App.Cfg.MenuTitles.TryGetValue(exe, out var known))
-                    found = known.Select((t, i) => new AppMenuTitle { Title = t, Hwnd = hwnd, Index = i, Hidden = true }).ToList();
-                if (uiaCache.Count > 64)
-                    foreach (var k in uiaCache.Keys.Where(k => !Native.IsWindow(k)).ToList()) uiaCache.Remove(k);
-                uiaCache[hwnd] = (DateTime.Now, found);
-                if (token == menuToken && found != null) ShowAppMenus(found);
-            });
-        });
+                App.Cfg.MenuTitles[exe] = titles;
+                App.Cfg.Save();
+            }
+        }
+        else if (App.Cfg.MenuTitles.TryGetValue(exe, out var known))
+            found = known.Select((t, i) => new AppMenuTitle { Title = t, Hwnd = hwnd, Index = i, Hidden = true }).ToList();
+        if (uiaCache.Count > 64)
+            foreach (var k in uiaCache.Keys.Where(k => !Native.IsWindow(k)).ToList()) uiaCache.Remove(k);
+        uiaCache[hwnd] = (DateTime.Now, found);
+        return found;
     }
 
     void ShowAppMenus(List<AppMenuTitle> menus)
@@ -492,7 +529,7 @@ public partial class MenuBarWindow : Window
         cm.IsOpen = true;
     }
 
-    readonly Dictionary<(IntPtr, string), (DateTime At, List<AppMenuEntry> Items)> uiaMenuCache = new();
+    static readonly Dictionary<(IntPtr, string), (DateTime At, List<AppMenuEntry> Items)> uiaMenuCache = new();
     int uiaMenuToken;
 
     void ShowUiaMenu(Button btn, AppMenuTitle t, List<AppMenuEntry> items)
@@ -537,7 +574,7 @@ public partial class MenuBarWindow : Window
         BarEnabled = on;
         if (on)
         {
-            appBar?.SetThickness((int)Math.Round(BarHeight * Screen.Scale));
+            appBar?.SetThickness((int)Math.Round(BarHeight * Scale));
             Native.ShowWindow(h, 8);
             clockTimer.Start(); slowTimer.Start();
             UpdateClock(); UpdateBattery(); UpdateNetwork();

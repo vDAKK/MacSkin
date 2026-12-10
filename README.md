@@ -70,6 +70,12 @@ MacSkin est une app Windows native (C# / WPF) qui remplace la barre des tâches 
 - Défilement vertical **inertiel**, vue **grille** ou **liste** (classée par lettre), recherche instantanée.
 - Fenêtre pré-rendue en arrière-plan : ouverture en **~20 ms**.
 
+### Plusieurs écrans
+- **Une barre des menus par écran** : celle de l'écran de l'app active est nette, les autres atténuées.
+- **Un seul Dock qui suit la souris** : pousse le pointeur contre le bas d'un écran, le Dock y glisse. La place réservée reste sur l'écran principal (les fenêtres ne bougent jamais quand le Dock change d'écran, comme sur Mac).
+- **Masquage auto façon macOS** (Ctrl+Alt+D) et Dock / barre cachés en **plein écran**, écran par écran.
+- Apps, Spotlight, panneaux et alertes s'ouvrent sur l'écran où tu travailles.
+
 ### Fenêtres & bureau
 - **Réduction dans le Dock** (effet d'échelle de macOS) et retour depuis l'icône.
 - Bordures fines neutres et barres de titre unies.
@@ -129,7 +135,6 @@ Ce que Windows ne permet pas de modifier depuis une app externe :
 - **Rayon des coins des fenêtres** fixé à 8 px par Windows 11 (et coins carrés sur les fenêtres agrandies).
 - **Boutons des fenêtres** : réduire / agrandir / fermer restent ceux de Windows. Beaucoup d'apps (navigateurs, VS Code, Discord…) dessinent elles-mêmes leur barre de titre, ce qui empêche de les remplacer proprement par des boutons façon macOS.
 - Pas d'effet « génie » : la réduction utilise l'effet d'échelle de macOS.
-- Un seul écran (l'écran principal) est géré pour l'instant.
 
 ## 🧩 Architecture
 

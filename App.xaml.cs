@@ -6,7 +6,10 @@ namespace MacSkin;
 public partial class App : Application
 {
     public static Config Cfg { get; private set; }
-    internal static MenuBarWindow Bar;
+    /// <summary>One menu bar per display (macOS); <see cref="Bar"/> is the primary display's.</summary>
+    internal static readonly List<MenuBarWindow> Bars = new();
+    internal static MenuBarWindow Bar => Bars.FirstOrDefault(b => b.IsMain) ?? Bars.FirstOrDefault();
+    static string barLayout;
     internal static Dock DockCtl;
     static SettingsWindow settings;
     static Mutex mutex;
@@ -57,10 +60,8 @@ public partial class App : Application
 
         if (Cfg.TrayEnabled) Tray.Start();
         if (Cfg.TrayGlassMenus) TrayMenus.Start();
-        Bar = new MenuBarWindow();
-        Bar.Show();
-        Bar.AttachTray();
-        if (!Cfg.MenuBarEnabled) Bar.SetBarEnabled(false);
+        CreateBars();
+        Microsoft.Win32.SystemEvents.DisplaySettingsChanged += (_, _) => Current.Dispatcher.BeginInvoke(OnDisplaysChanged);
         DockCtl = new Dock(Cfg);
         if (!Cfg.DockEnabled) DockCtl.SetEnabled(false);
         if (Cfg.ScaleMinimize) MinimizeAnimator.Start();
@@ -89,13 +90,43 @@ public partial class App : Application
         settings.Activate();
     }
 
-    public static void SetMenuBar(bool on) { Cfg.MenuBarEnabled = on; Cfg.Save(); Bar?.SetBarEnabled(on); }
+    static void CreateBars()
+    {
+        var displays = Screen.All();
+        barLayout = string.Join(";", displays.Select(d => d.Key));
+        foreach (var d in displays)
+        {
+            var bar = new MenuBarWindow(d);
+            Bars.Add(bar);
+            bar.Show();
+            bar.AttachTray();
+            if (!Cfg.MenuBarEnabled) bar.SetBarEnabled(false);
+        }
+    }
+
+    /// <summary>A display was plugged, unplugged or rearranged: one bar per display again, Dock back on a valid one.</summary>
+    static void OnDisplaysChanged()
+    {
+        var displays = Screen.All();
+        string layout = string.Join(";", displays.Select(d => d.Key));
+        if (layout != barLayout)
+        {
+            foreach (var b in Bars) b.Close();
+            Bars.Clear();
+            CreateBars();
+        }
+        else
+            foreach (var b in Bars) b.Relayout(displays.First(d => d.Key == b.Display.Key));
+        DockCtl?.DisplaysChanged();
+    }
+
+    public static void SetMenuBar(bool on) { Cfg.MenuBarEnabled = on; Cfg.Save(); foreach (var b in Bars) b.SetBarEnabled(on); }
     public static void SetDock(bool on) { Cfg.DockEnabled = on; Cfg.Save(); DockCtl?.SetEnabled(on); }
     public static void SetTray(bool on)
     {
         Cfg.TrayEnabled = on; Cfg.Save();
         if (on) Tray.Start(); else Tray.Stop();
-        Bar?.AttachTray();
+        foreach (var b in Bars) b.AttachTray();
     }
     public static void SetDesktopMenu(bool on) { Cfg.DesktopMenu = on; Cfg.Save(); if (on) MacSkin.DesktopMenu.Start(); else MacSkin.DesktopMenu.Stop(); }
 
@@ -113,7 +144,7 @@ public partial class App : Application
         SafeRestore();
         try { WindowStyler.Stop(); MinimizeAnimator.Stop(); MacSkin.DesktopMenu.Stop(); } catch (Exception ex) { Log(ex); }
         if (restoreLook) Appearance.RestoreWallpaper(Cfg);
-        try { DockCtl?.Close(); Bar?.Close(); Tray.Stop(); } catch (Exception ex) { Log(ex); }
+        try { DockCtl?.Close(); foreach (var b in Bars.ToList()) b.Close(); Tray.Stop(); } catch (Exception ex) { Log(ex); }
         Cfg.Save();
         Current.Shutdown();
     }

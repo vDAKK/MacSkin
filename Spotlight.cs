@@ -50,8 +50,9 @@ internal sealed class Spotlight : Window
         SetResourceReference(ForegroundProperty, "Fg");
         TextOptions.SetTextFormattingMode(this, TextFormattingMode.Ideal);
 
-        var mon = Screen.Primary;
-        double s = Screen.Scale;
+        var display = Screen.AtCursor; // the display you are working on
+        var mon = display.Bounds;
+        double s = display.Scale;
         Left = mon.Left / s + (mon.Width / s - Width) / 2;
         Top = mon.Top / s + mon.Height / s * 0.22;
 

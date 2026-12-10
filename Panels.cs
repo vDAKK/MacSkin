@@ -243,9 +243,10 @@ internal class MacPanel : Window
 
     void Place()
     {
-        double scale = Screen.Scale;
-        var mon = Screen.Primary;
         var p = Anchor.PointToScreen(new Point(0, Anchor.ActualHeight));
+        var display = Screen.FromPoint((int)p.X, (int)p.Y - 2); // the display of the bar it hangs from
+        double scale = display.Scale;
+        var mon = display.Bounds;
         double w = ActualWidth;
         Top = p.Y / scale + 6;
         double screenRight = mon.Right / scale;

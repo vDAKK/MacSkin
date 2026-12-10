@@ -54,6 +54,7 @@ internal sealed class Launchpad : Window
 
     bool isOpen, built;
     string builtMode;
+    double builtWidth;
     readonly Dictionary<LaunchApp, UIElement> gridTiles = new();
     StackPanel listPanel;
 
@@ -333,7 +334,7 @@ internal sealed class Launchpad : Window
         Foreground = Brushes.White;
         TextOptions.SetTextFormattingMode(this, TextFormattingMode.Ideal);
 
-        var card = CardRect();
+        var card = CardRect(Screen.PrimaryDisplay);
         double s = Screen.Scale;
         Left = card.Left / s; Top = card.Top / s; Width = card.Width / s; Height = card.Height / s;
 
@@ -373,10 +374,11 @@ internal sealed class Launchpad : Window
     }
 
     /// <summary>Floating window rectangle (device px): centred in the space between the menu bar and the Dock.</summary>
-    static RECT CardRect()
+    /// <summary>Opens on the display under the pointer (macOS: the active display).</summary>
+    static RECT CardRect(Screen.Display d)
     {
-        var mon = Screen.Primary;
-        double s = Screen.Scale;
+        var mon = d.Bounds;
+        double s = d.Scale;
         int top = mon.Top + (int)Math.Round(28 * s), bottom = mon.Bottom - (int)Math.Round(((App.Cfg?.IconSize ?? 50) + 30) * s);
         int w = (int)Math.Round(Math.Min(mon.Width * 0.62, 1000 * s));
         int h = (int)Math.Round(Math.Min((bottom - top) * 0.86, 700 * s));
@@ -385,10 +387,10 @@ internal sealed class Launchpad : Window
     }
 
     /// <summary>Lays the screen-sized blurred wallpaper under the window so it reads as glass.</summary>
-    void PlaceBackdrop(RECT card)
+    void PlaceBackdrop(RECT card, Screen.Display d)
     {
-        var mon = Screen.Primary;
-        double s = Screen.Scale;
+        var mon = d.Bounds;
+        double s = d.Scale;
         backdrop.Width = mon.Width / s; backdrop.Height = mon.Height / s;
         Canvas.SetLeft(backdrop, (mon.Left - card.Left) / s);
         Canvas.SetTop(backdrop, (mon.Top - card.Top) / s);
@@ -587,16 +589,18 @@ internal sealed class Launchpad : Window
         Rebuild();
         built = true;
         builtMode = IconMode;
+        builtWidth = viewport.ActualWidth;
     }
 
     void Open()
     {
-        var card = CardRect();
+        var display = Screen.AtCursor;
+        var card = CardRect(display);
         // the window opens showing exactly what was under it, then the glass fades in over that copy
         try { shot.Source = Snapshot(card); } catch (Exception ex) { App.Log(ex); }
         if (blurredWallpaper == null) try { PrepareBackdrop(); } catch (Exception ex) { App.Log(ex); }
         backdrop.Source = blurredWallpaper;
-        PlaceBackdrop(card);
+        PlaceBackdrop(card, display);
         if (IsLoaded) EnsureBuilt();
         if (search.Text.Length > 0) search.Text = "";
         offset = target = 0; scrollY.Y = 0;
@@ -606,7 +610,9 @@ internal sealed class Launchpad : Window
         if (!IsVisible) { Left = -32000; Top = -32000; ShowActivated = false; Show(); }
         var h = Win.Handle(this);
         Native.SetWindowPos(h, new IntPtr(-1), card.Left, card.Top, card.Width, card.Height, 0x10 | 0x40); // topmost, on screen
-        zoom.CenterX = card.Width / Screen.Scale / 2; zoom.CenterY = card.Height / Screen.Scale / 2;
+        zoom.CenterX = card.Width / display.Scale / 2; zoom.CenterY = card.Height / display.Scale / 2;
+        // another display size: the grid is laid out again for the new width
+        Dispatcher.BeginInvoke(() => { if (Math.Abs(viewport.ActualWidth - builtWidth) > 1) { builtWidth = viewport.ActualWidth; Rebuild(); if (search.Text.Length > 0) Filter(); } }, DispatcherPriority.Loaded);
         // start the animation on the first frame actually presented, so it never begins "late" with a jump
         EventHandler first = null;
         first = (_, _) =>

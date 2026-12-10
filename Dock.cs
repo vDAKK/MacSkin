@@ -51,14 +51,23 @@ internal sealed class Dock
     readonly List<DockItem> items = new();
     readonly DockItem separator, trash;
     readonly Stopwatch clock = Stopwatch.StartNew();
-    readonly DispatcherTimer refreshTimer, edgeTimer;
+    readonly DispatcherTimer refreshTimer, edgeTimer, followTimer;
     AppBar appBar;
     IntPtr bgH, fgH;
     double scale = 1, W = 1200, H = 160, PillH = 64, Base = 50, Max = 84;
     RECT mon;
     bool hovering, menuOpen, hooked, fullscreen, refreshQueued;
     double mouseX = double.NaN, anchorX, lastT, hideOffset, hideTarget, hiddenDistance;
-    double lastOutsideTime;
+    double lastOutsideTime, edgeSince = -1, followSince = -1;
+    double tweenFrom, tweenTo, tweenStart, tweenP;
+    readonly TranslateTransform slideY = new();
+    int slideFrames;
+    double slideMaxGap, slideLast;
+    // macOS: one Dock, on the display where the pointer last pushed against the bottom edge
+    IntPtr dockMonitor, pendingMonitor;
+    readonly HashSet<string> fullscreenDisplays = new();
+    const double ShowDelay = 0.2, HideDelay = 0.3, FollowDelay = 0.25;
+    const int HotkeyAutoHide = 2;
     string lastRegion = "";
     DockItem hoverItem, pressed;
 
@@ -85,6 +94,7 @@ internal sealed class Dock
         canvas.Children.Add(hit);
         canvas.Children.Add(label);
         Panel.SetZIndex(label, 1000);
+        canvas.RenderTransform = slideY; // auto-hide slide: one GPU translation, no per-icon layout
         fg.Content = canvas;
 
         canvas.MouseMove += (_, e) => { hovering = true; mouseX = anchorX = e.GetPosition(canvas).X; UpdateHover(); Kick(); };
@@ -99,8 +109,17 @@ internal sealed class Dock
             bgH = Win.Handle(bg);
             Win.MakeToolNoActivate(bg);
             Win.NoRoundCorners(bgH);
-            appBar = new AppBar(bg, AppBar.ABE_BOTTOM);
-            appBar.FullScreen += fs => { fullscreen = fs; UpdateVisibility(); };
+            // macOS: windows never move when the Dock changes display. The reserved space stays on the
+            // primary display (moving it made Windows resize every maximized window at once and stall the slide).
+            appBar = new AppBar(bg, AppBar.ABE_BOTTOM) { Monitor = () => Screen.Primary };
+            appBar.FullScreen += _ => SetFullscreen(mon, Screen.HasFullscreenApp(mon));
+            // Ctrl+Alt+D toggles auto-hide (⌥⌘D on macOS)
+            RegisterHotKey(bgH, HotkeyAutoHide, 0x0001 | 0x0002 | 0x4000, (uint)'D'); // MOD_ALT | MOD_CONTROL | MOD_NOREPEAT
+            System.Windows.Interop.HwndSource.FromHwnd(bgH).AddHook((IntPtr hw, int msg, IntPtr w, IntPtr l, ref bool handled) =>
+            {
+                if (msg == 0x0312 && w.ToInt32() == HotkeyAutoHide) { ToggleAutoHide(); handled = true; }
+                return IntPtr.Zero;
+            });
         };
         fg.SourceInitialized += (_, _) =>
         {
@@ -121,6 +140,8 @@ internal sealed class Dock
 
         refreshTimer = new DispatcherTimer(TimeSpan.FromSeconds(3), DispatcherPriority.Background, (_, _) => Refresh(), Application.Current.Dispatcher);
         edgeTimer = new DispatcherTimer(TimeSpan.FromMilliseconds(40), DispatcherPriority.Background, (_, _) => AutoHideTick(), Application.Current.Dispatcher);
+        followTimer = new DispatcherTimer(TimeSpan.FromMilliseconds(60), DispatcherPriority.Background, (_, _) => FollowTick(), Application.Current.Dispatcher);
+        if (Screen.All().Count > 1) followTimer.Start();
         refreshTimer.Start(); // safety net: window create/destroy events already trigger refreshes
         if (cfg.AutoHideDock) edgeTimer.Start();
         Refresh();
@@ -143,8 +164,10 @@ internal sealed class Dock
 
     public void ApplyConfig()
     {
-        scale = Screen.Scale;
-        mon = Screen.Primary;
+        var d = Screen.Info(dockMonitor);
+        if (dockMonitor == IntPtr.Zero || d.Bounds.Width <= 0) { d = Screen.PrimaryDisplay; dockMonitor = d.Handle; }
+        scale = d.Scale;
+        mon = d.Bounds;
         W = mon.Width / scale;
         Base = Math.Clamp(cfg.IconSize, 24, 128);
         Max = cfg.Magnify ? Math.Clamp(cfg.MaxIconSize, Base, 160) : Base;
@@ -169,7 +192,7 @@ internal sealed class Dock
         hit.RadiusX = hit.RadiusY = r;
 
         bool reserve = cfg.ReserveDockSpace && !cfg.AutoHideDock && Enabled;
-        appBar?.SetThickness(reserve ? (int)Math.Ceiling((PillH + BottomMargin + 4) * scale) : 0);
+        appBar?.SetThickness(reserve ? (int)Math.Ceiling((PillH + BottomMargin + 4) * Screen.Scale) : 0);
         if (!cfg.AutoHideDock) hideTarget = 0;
         if (edgeTimer != null) { if (cfg.AutoHideDock) edgeTimer.Start(); else edgeTimer.Stop(); }
 
@@ -194,7 +217,86 @@ internal sealed class Dock
         pill.SetResourceReference(Border.BackgroundProperty, cfg.DockBlur && wall != null ? "DockPill" : "DockPillSolid");
     }
 
-    public void SetFullscreen(bool fs) { fullscreen = fs; UpdateVisibility(); }
+    static string KeyOf(RECT r) => $"{r.Left},{r.Top},{r.Width},{r.Height}";
+
+    /// <summary>A display got or lost a full-screen app: the Dock hides if it is on that display.</summary>
+    public void SetFullscreen(RECT display, bool fs)
+    {
+        if (fs) fullscreenDisplays.Add(KeyOf(display)); else fullscreenDisplays.Remove(KeyOf(display));
+        bool now = fullscreenDisplays.Contains(KeyOf(mon));
+        if (now == fullscreen) return;
+        fullscreen = now;
+        UpdateVisibility();
+    }
+
+    /// <summary>Displays plugged / unplugged: stay on the same display if it still exists, else go to the primary one.</summary>
+    public void DisplaysChanged()
+    {
+        var all = Screen.All();
+        if (!all.Any(x => x.Handle == dockMonitor && x.Bounds.Width > 0)) dockMonitor = IntPtr.Zero;
+        pendingMonitor = IntPtr.Zero;
+        fullscreenDisplays.Clear();
+        fullscreen = false;
+        if (all.Count > 1) followTimer.Start(); else followTimer.Stop();
+        ApplyConfig();
+        UpdateVisibility();
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr h, int id, uint mods, uint vk);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr h, int id);
+
+    /// <summary>
+    /// Ctrl+Alt+D: only what auto-hide changes (no icon re-render). The space is freed at once when hiding,
+    /// and reserved again only once the Dock is back up, so the shell moving windows never stalls the slide.
+    /// </summary>
+    void ToggleAutoHide()
+    {
+        cfg.AutoHideDock = !cfg.AutoHideDock;
+        cfg.Save();
+        if (cfg.AutoHideDock)
+        {
+            lastOutsideTime = clock.Elapsed.TotalSeconds - HideDelay; // hide now, as on macOS
+            edgeTimer.Start();
+            // free the reserved space once out of sight (the shell moving windows would stall the slide)
+            var t = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(420) };
+            t.Tick += (_, _) => { t.Stop(); if (cfg.AutoHideDock) appBar?.SetThickness(0); };
+            t.Start();
+        }
+        else
+        {
+            edgeTimer.Stop();
+            hideTarget = 0;
+            Kick();
+            var t = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(450) };
+            t.Tick += (_, _) => { t.Stop(); if (!cfg.AutoHideDock && Enabled) ApplyConfig(); };
+            t.Start();
+        }
+    }
+
+    // ---------------- follow the pointer across displays ----------------
+
+    void FollowTick()
+    {
+        if (!Enabled || pendingMonitor != IntPtr.Zero) return;
+        Native.GetCursorPos(out var p);
+        var d = Screen.FromPoint(p.X, p.Y);
+        double now = clock.Elapsed.TotalSeconds;
+        // pushing against the bottom edge of another display for a moment moves the Dock there
+        if (d.Handle != dockMonitor && p.Y >= d.Bounds.Bottom - 2)
+        {
+            if (followSince < 0) followSince = now;
+            else if (now - followSince >= FollowDelay) { followSince = -1; MoveTo(d.Handle); }
+        }
+        else followSince = -1;
+    }
+
+    /// <summary>Slides down, jumps to the other display, slides up there (like macOS).</summary>
+    void MoveTo(IntPtr display)
+    {
+        pendingMonitor = display;
+        hideTarget = hiddenDistance;
+        Kick();
+    }
 
     void UpdateVisibility()
     {
@@ -212,6 +314,7 @@ internal sealed class Dock
         if (on)
         {
             refreshTimer.Start();
+            if (Screen.All().Count > 1) followTimer.Start();
             ApplyConfig();
             UpdateVisibility();
             Refresh();
@@ -220,6 +323,7 @@ internal sealed class Dock
         {
             refreshTimer.Stop();
             edgeTimer.Stop();
+            followTimer.Stop();
             appBar?.SetThickness(0);
             Native.ShowWindow(fgH, 0);
             Native.ShowWindow(bgH, 0);
@@ -230,6 +334,8 @@ internal sealed class Dock
     {
         refreshTimer.Stop();
         edgeTimer.Stop();
+        followTimer.Stop();
+        UnregisterHotKey(bgH, HotkeyAutoHide);
         appBar?.Unregister();
         fg.Close();
         bg.Close();
@@ -392,7 +498,7 @@ internal sealed class Dock
         if (it?.Img == null || !it.Img.IsVisible || it.Img.ActualWidth < 1) return null;
         var tl = it.Img.PointToScreen(new Point(0, 0));
         var br = it.Img.PointToScreen(new Point(it.Img.ActualWidth, it.Img.ActualHeight));
-        if (hideOffset > 1) { var mon = Screen.Primary; return new RECT { Left = (int)tl.X, Right = (int)br.X, Top = mon.Bottom - 4, Bottom = mon.Bottom }; }
+        if (hideOffset > 1) { return new RECT { Left = (int)tl.X, Right = (int)br.X, Top = mon.Bottom - 4, Bottom = mon.Bottom }; }
         return new RECT { Left = (int)tl.X, Top = (int)tl.Y, Right = (int)br.X, Bottom = (int)br.Y };
     }
 
@@ -616,17 +722,35 @@ internal sealed class Dock
 
     // ---------------- auto-hide ----------------
 
+    /// <summary>
+    /// macOS auto-hide: hidden until the pointer rests on the bottom edge of the Dock's display for a moment,
+    /// stays while the pointer is over it or a menu is open, slides away shortly after the pointer leaves.
+    /// </summary>
     void AutoHideTick()
     {
-        if (!cfg.AutoHideDock) return;
+        if (!cfg.AutoHideDock || pendingMonitor != IntPtr.Zero) return;
         Native.GetCursorPos(out var p);
         double now = clock.Elapsed.TotalSeconds;
-        bool atEdge = p.Y >= mon.Bottom - 2 && p.X >= mon.Left && p.X < mon.Right;
-        bool inZone = p.Y >= mon.Bottom - (PillH + BottomMargin + 10) * scale;
+        bool onDisplay = p.X >= mon.Left && p.X < mon.Right;
+        bool atEdge = onDisplay && p.Y >= mon.Bottom - 2;
+        bool inZone = onDisplay && p.Y >= mon.Bottom - (PillH + BottomMargin + 10) * scale;
         double target = hideTarget;
-        if (atEdge || hovering || menuOpen) { target = 0; lastOutsideTime = now; }
-        else if (inZone && hideTarget == 0) lastOutsideTime = now;
-        else if (now - lastOutsideTime > 0.45) target = hiddenDistance;
+        if (hovering || menuOpen) { target = 0; lastOutsideTime = now; edgeSince = -1; }
+        else if (atEdge)
+        {
+            if (hideTarget == 0) lastOutsideTime = now;
+            else
+            {
+                if (edgeSince < 0) edgeSince = now;
+                if (now - edgeSince >= ShowDelay) { target = 0; lastOutsideTime = now; edgeSince = -1; }
+            }
+        }
+        else
+        {
+            edgeSince = -1;
+            if (inZone && hideTarget == 0) lastOutsideTime = now;
+            else if (now - lastOutsideTime > HideDelay) target = hiddenDistance;
+        }
         if (target != hideTarget) { hideTarget = target; Kick(); }
     }
 
@@ -656,7 +780,6 @@ internal sealed class Dock
         lastT = t;
         double kScale = 1 - Math.Exp(-dt * 17);
         double kPres = 1 - Math.Exp(-dt * 11);
-        double kHide = 1 - Math.Exp(-dt * 13);
         bool busy = false;
         double slot = Base + Gap;
 
@@ -705,12 +828,46 @@ internal sealed class Dock
             shift += extra * frac;
         }
 
-        // auto-hide slide
-        double dh = hideTarget - hideOffset;
-        if (Math.Abs(dh) > 0.3) { hideOffset += dh * kHide; busy = true; } else hideOffset = hideTarget;
+        // auto-hide / display-change slide, eased like macOS' Dock:
+        // appearing starts fast and lands softly, hiding accelerates away
+        if (hideTarget != tweenTo) { tweenFrom = hideOffset; tweenTo = hideTarget; tweenStart = t; tweenP = 0; slideFrames = 0; slideMaxGap = 0; slideLast = t; }
+        if (hideOffset != tweenTo)
+        {
+            slideFrames++;
+            slideMaxGap = Math.Max(slideMaxGap, t - slideLast);
+            slideLast = t;
+            bool showing = tweenTo < tweenFrom;
+            double dur = showing ? 0.45 : 0.32;
+            // advance by frame time, capped: a stall (the shell moving windows) pauses the slide instead of skipping it
+            tweenP += Math.Min(dt, 1 / 40.0) / dur;
+            double pr = Math.Clamp(tweenP, 0, 1);
+            // appearing: soft ease-out (decelerates into place); hiding: ease-in (accelerates away)
+            double ease = showing ? 1 - Math.Pow(1 - pr, 3) : pr * pr * pr;
+            hideOffset = pr >= 1 ? tweenTo : tweenFrom + (tweenTo - tweenFrom) * ease;
+            busy = true;
+            if (pr >= 1)
+                App.Log($"[perf] Dock {(showing ? "show" : "hide")}: {slideFrames} frames in {(t - tweenStart) * 1000:0} ms, max gap {slideMaxGap * 1000:0} ms");
+        }
+        // moving to another display: once out of sight, jump there and slide back up
+        if (pendingMonitor != IntPtr.Zero && hideOffset >= hiddenDistance - 0.5)
+        {
+            dockMonitor = pendingMonitor;
+            pendingMonitor = IntPtr.Zero;
+            ApplyConfig();
+            hideOffset = tweenFrom = tweenTo = hiddenDistance;
+            tweenP = 0;
+            hideTarget = 0;
+            lastOutsideTime = t;
+            fullscreen = fullscreenDisplays.Contains(KeyOf(mon)) || Screen.HasFullscreenApp(mon);
+            UpdateVisibility();
+            busy = true;
+        }
 
         double x = baseLeft - shift, start = x;
-        double pillBottom = H - BottomMargin + hideOffset;
+        // whole device pixels: no shimmer while sliding
+        double slide = Math.Round(hideOffset * scale) / scale;
+        slideY.Y = slide;
+        double pillBottom = H - BottomMargin;
         double iconBottom = pillBottom - DotArea;
         foreach (var it in items)
         {
@@ -766,9 +923,9 @@ internal sealed class Dock
 
         // backdrop
         Canvas.SetLeft(pill, pillLeft);
-        Canvas.SetTop(pill, hideOffset);
+        Canvas.SetTop(pill, slide);
         pill.Width = Math.Max(pillW, 1);
-        SetRegion(pillLeft, hideOffset, pillW, PillH);
+        SetRegion(pillLeft, slide, pillW, PillH);
 
         // label
         UpdateHover();

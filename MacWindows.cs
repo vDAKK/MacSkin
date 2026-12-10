@@ -121,8 +121,15 @@ internal static class MinimizeAnimator
         if (minimizing) { if (NormalRect(h) is not RECT r) return; win = r; }
         else if (!Native.GetWindowRect(h, out win)) return;
 
-        var mon = Screen.Primary;
-        RECT icon = App.DockCtl?.IconRect(h) ?? new RECT { Left = mon.Left + mon.Width / 2 - 24, Top = mon.Bottom - 60, Right = mon.Left + mon.Width / 2 + 24, Bottom = mon.Bottom - 12 };
+        var winMon = Screen.FromRect(win).Bounds;
+        RECT icon = App.DockCtl?.IconRect(h) ?? new RECT { Left = winMon.Left + winMon.Width / 2 - 24, Top = winMon.Bottom - 60, Right = winMon.Left + winMon.Width / 2 + 24, Bottom = winMon.Bottom - 12 };
+        // the copy flies between the window's display and the Dock's: the overlay covers both
+        var dockMon = Screen.FromRect(icon).Bounds;
+        var mon = new RECT
+        {
+            Left = Math.Min(winMon.Left, dockMon.Left), Top = Math.Min(winMon.Top, dockMon.Top),
+            Right = Math.Max(winMon.Right, dockMon.Right), Bottom = Math.Max(winMon.Bottom, dockMon.Bottom),
+        };
 
         // Hide the real window while its copy flies out of the Dock. Cloaking is usually refused for
         // other processes, so fall back to parking the window off-screen (DWM keeps its thumbnail live).

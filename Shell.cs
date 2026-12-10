@@ -26,6 +26,57 @@ internal static class Screen
 
     public static double Scale =>
         Native.GetDpiForMonitor(PrimaryMonitor, 0, out uint dx, out _) == 0 ? dx / 96.0 : 1.0;
+
+    // ---------------- every display ----------------
+
+    delegate bool MonitorEnumProc(IntPtr hMon, IntPtr hdc, ref RECT r, IntPtr data);
+    [DllImport("user32.dll")] static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr clip, MonitorEnumProc cb, IntPtr data);
+    [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr h, uint flags);
+    [DllImport("user32.dll")] static extern IntPtr MonitorFromRect(ref RECT r, uint flags);
+
+    /// <summary>A display: bounds and work area in physical pixels, its own DPI scale.</summary>
+    public readonly record struct Display(IntPtr Handle, RECT Bounds, RECT Work, double Scale, bool IsPrimary)
+    {
+        /// <summary>Stable key while the layout does not change (handles can be reused after a change).</summary>
+        public string Key => $"{Bounds.Left},{Bounds.Top},{Bounds.Width},{Bounds.Height}";
+    }
+
+    public static Display Info(IntPtr hMon)
+    {
+        var mi = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
+        Native.GetMonitorInfo(hMon, ref mi);
+        double sc = Native.GetDpiForMonitor(hMon, 0, out uint dx, out _) == 0 ? dx / 96.0 : 1.0;
+        return new Display(hMon, mi.rcMonitor, mi.rcWork, sc, (mi.dwFlags & 1) != 0);
+    }
+
+    /// <summary>Every display, the primary one first.</summary>
+    public static List<Display> All()
+    {
+        var list = new List<Display>();
+        EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (IntPtr hMon, IntPtr hdc, ref RECT r, IntPtr data) => { list.Add(Info(hMon)); return true; }, IntPtr.Zero);
+        return list.OrderByDescending(d => d.IsPrimary).ThenBy(d => d.Bounds.Left).ThenBy(d => d.Bounds.Top).ToList();
+    }
+
+    public static Display PrimaryDisplay => Info(PrimaryMonitor);
+    public static Display FromPoint(int x, int y) => Info(Native.MonitorFromPoint(new POINT { X = x, Y = y }, 2));
+    public static Display FromWindow(IntPtr h) => Info(MonitorFromWindow(h, 2));
+    public static Display FromRect(RECT r) => Info(MonitorFromRect(ref r, 2));
+
+    public static Display AtCursor
+    {
+        get { Native.GetCursorPos(out var p); return FromPoint(p.X, p.Y); }
+    }
+
+    /// <summary>True when the foreground window (not ours, not the desktop) covers this whole display.</summary>
+    public static bool HasFullscreenApp(RECT mon)
+    {
+        var fg = Native.GetForegroundWindow();
+        if (fg == IntPtr.Zero) return false;
+        Native.GetWindowThreadProcessId(fg, out uint pid);
+        if (pid == (uint)Environment.ProcessId) return false;
+        if (Win.Class(fg) is "Progman" or "WorkerW") return false;
+        return Native.GetWindowRect(fg, out var r) && r.Left <= mon.Left && r.Top <= mon.Top && r.Right >= mon.Right && r.Bottom >= mon.Bottom;
+    }
 }
 
 internal static class Win
@@ -174,6 +225,9 @@ internal sealed class AppBar
     public event Action<RECT> Positioned;
     public event Action<bool> FullScreen;
 
+    /// <summary>Display the bar sits on (physical px); the primary one when not given.</summary>
+    public Func<RECT> Monitor { get; set; } = () => Screen.Primary;
+
     public AppBar(Window w, uint edge)
     {
         hwnd = Win.Handle(w);
@@ -184,8 +238,13 @@ internal sealed class AppBar
 
     APPBARDATA Data() => new() { cbSize = Marshal.SizeOf<APPBARDATA>(), hWnd = hwnd, uCallbackMessage = callback, uEdge = edge };
 
+    /// <summary>Re-reserves the space after <see cref="Monitor"/> changed (the Dock moving to another display).</summary>
+    public void Refresh() { if (registered) SetPos(); }
+
     public void SetThickness(int px)
     {
+        // unchanged: no ABM_SETPOS, which would make the shell re-layout every maximized window
+        if (registered && px == thickness) return;
         thickness = px;
         if (px <= 0) { Unregister(); return; }
         if (!registered)
@@ -199,7 +258,7 @@ internal sealed class AppBar
 
     void SetPos()
     {
-        var mon = Screen.Primary;
+        var mon = Monitor();
         var d = Data();
         d.rc = mon;
         if (edge == ABE_TOP) d.rc.Bottom = mon.Top + thickness; else d.rc.Top = mon.Bottom - thickness;
@@ -280,8 +339,30 @@ internal static class TaskbarHider
         if (cfg.PrevTaskbarState == null) { cfg.PrevTaskbarState = GetState(); cfg.Save(); }
         SetState(1); // ABS_AUTOHIDE: frees the work area
         Apply();
-        timer ??= new DispatcherTimer(TimeSpan.FromMilliseconds(250), DispatcherPriority.Background, (_, _) => Apply(), Application.Current.Dispatcher);
+        // Normal priority: at Background the check starves while the Dock animates every frame,
+        // and the taskbar Windows re-shows (work area change when the Dock moves display) stayed ~1 s.
+        timer ??= new DispatcherTimer(TimeSpan.FromMilliseconds(250), DispatcherPriority.Normal, (_, _) => Apply(), Application.Current.Dispatcher);
         timer.Start();
+        // and hide it again the moment Explorer shows it
+        if (showHook == IntPtr.Zero)
+        {
+            showCb = OnShow;
+            showHook = Native.SetWinEventHook(0x8002, 0x8002, IntPtr.Zero, showCb, 0, 0, 0x2); // EVENT_OBJECT_SHOW, skip own process
+        }
+    }
+
+    static IntPtr showHook;
+    static Native.WinEventDelegate showCb;
+
+    static void OnShow(IntPtr hk, uint ev, IntPtr h, int obj, int child, uint thread, uint time)
+    {
+        if (obj != 0 || timer == null) return; // OBJID_WINDOW only, and only while hiding
+        if (cachedTrays.Contains(h) || (Win.Class(h) is "Shell_TrayWnd" or "Shell_SecondaryTrayWnd" && IsExplorer(h)))
+        {
+            Vanish(h);
+            Native.ShowWindow(h, 0);
+            if (!cachedTrays.Contains(h)) cachedTrays.Add(h);
+        }
     }
 
     static List<IntPtr> cachedTrays = new();
@@ -296,15 +377,43 @@ internal static class TaskbarHider
             lastScan = DateTime.Now;
         }
         foreach (var h in cachedTrays)
+        {
+            Vanish(h);
             if (Native.IsWindowVisible(h)) Native.ShowWindow(h, 0);
+        }
+    }
+
+    [DllImport("user32.dll")] static extern bool SetLayeredWindowAttributes(IntPtr h, uint key, byte alpha, uint flags);
+    const long WS_EX_LAYERED = 0x80000;
+    static readonly HashSet<IntPtr> vanished = new();
+
+    /// <summary>
+    /// Fully transparent as well as hidden: Explorer re-shows its taskbars whenever the work area changes
+    /// (the Dock moving to another display), and they flashed until hidden again. Invisible even then.
+    /// </summary>
+    static void Vanish(IntPtr h)
+    {
+        if (vanished.Contains(h) && Native.IsWindow(h)) return;
+        long ex = Native.GetWindowLongPtr(h, Native.GWL_EXSTYLE).ToInt64();
+        if ((ex & WS_EX_LAYERED) == 0) Native.SetWindowLongPtr(h, Native.GWL_EXSTYLE, new IntPtr(ex | WS_EX_LAYERED));
+        if (SetLayeredWindowAttributes(h, 0, 0, 0x2)) vanished.Add(h); // LWA_ALPHA
+    }
+
+    static void Unvanish(IntPtr h)
+    {
+        long ex = Native.GetWindowLongPtr(h, Native.GWL_EXSTYLE).ToInt64();
+        if ((ex & WS_EX_LAYERED) != 0) Native.SetWindowLongPtr(h, Native.GWL_EXSTYLE, new IntPtr(ex & ~WS_EX_LAYERED));
     }
 
     public static void Restore(Config cfg)
     {
         timer?.Stop();
         timer = null;
+        if (showHook != IntPtr.Zero) { Native.UnhookWinEvent(showHook); showHook = IntPtr.Zero; }
         if (cfg.PrevTaskbarState is int s) SetState(s);
-        foreach (var h in Trays()) Native.ShowWindow(h, 8); // SW_SHOWNA
+        // always (also from --restore after a crash): Explorer's taskbars are never layered on their own
+        foreach (var h in Trays()) { Unvanish(h); Native.ShowWindow(h, 8); } // SW_SHOWNA
+        vanished.Clear();
         cfg.PrevTaskbarState = null;
         cfg.Save();
     }

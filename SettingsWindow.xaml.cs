@@ -185,7 +185,7 @@ public partial class SettingsWindow : Window
         Card();
         Switch("Afficher la barre des menus", cfg.MenuBarEnabled, App.SetMenuBar,
             "Si tu la désactives, relance MacSkin (raccourci ou Apps) pour rouvrir ces réglages.");
-        Switch("Barre transparente (macOS 26)", cfg.TransparentMenuBar, v => { cfg.TransparentMenuBar = v; Save(); App.Bar?.ApplyBlur(); },
+        Switch("Barre transparente (macOS 26)", cfg.TransparentMenuBar, v => { cfg.TransparentMenuBar = v; Save(); foreach (var b in App.Bars) b.ApplyBlur(); },
             "Désactivé : barre en verre dépoli.");
         Switch("Icônes de notification (tray)", cfg.TrayEnabled, App.SetTray,
             "Les icônes des apps en arrière-plan, à droite de la barre.");
@@ -209,7 +209,8 @@ public partial class SettingsWindow : Window
         SliderRow("Taille", 32, 80, cfg.IconSize, v => { cfg.IconSize = v; if (cfg.MaxIconSize < v) cfg.MaxIconSize = v; DockChanged(); });
         Switch("Agrandissement", cfg.Magnify, v => { cfg.Magnify = v; DockChanged(); });
         SliderRow("Taille agrandie", 48, 128, cfg.MaxIconSize, v => { cfg.MaxIconSize = Math.Max(v, cfg.IconSize); DockChanged(); });
-        Switch("Masquer et afficher le Dock automatiquement", cfg.AutoHideDock, v => { cfg.AutoHideDock = v; DockChanged(); });
+        Switch("Masquer et afficher le Dock automatiquement", cfg.AutoHideDock, v => { cfg.AutoHideDock = v; DockChanged(); },
+            "Raccourci : Ctrl+Alt+D. Avec plusieurs écrans, pousse la souris contre le bas d'un écran pour y amener le Dock.");
         Switch("Les fenêtres agrandies s'arrêtent au-dessus du Dock", cfg.ReserveDockSpace, v => { cfg.ReserveDockSpace = v; DockChanged(); });
         Switch("Effet de verre dépoli", cfg.DockBlur, v => { cfg.DockBlur = v; DockChanged(); });
         Card("Icônes");

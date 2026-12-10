@@ -113,13 +113,13 @@ internal static class TrayMenus
 
     static void Show(NotifyIcon icon, FrameworkElement anchor, List<AppMenuEntry> items)
     {
-        if (anchor == null || !anchor.IsVisible || App.Bar == null) return;
+        if (anchor == null || !anchor.IsVisible || Window.GetWindow(anchor) is not Window host) return;
         var cm = new ContextMenu { PlacementTarget = anchor, Placement = PlacementMode.Bottom, VerticalOffset = 3 };
         var button = armedButton;
         Fill(cm.Items, items, new List<int>(), icon, button);
         anchor.SetResourceReference(Border.BackgroundProperty, "BarPressed");
         cm.Closed += (_, _) => ((Border)anchor).Background = System.Windows.Media.Brushes.Transparent;
-        Glass.PrepareMenuHost(App.Bar);
+        Glass.PrepareMenuHost(host);
         cm.IsOpen = true;
     }
 

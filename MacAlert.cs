@@ -25,7 +25,10 @@ internal sealed class MacAlert : Window
         Topmost = true;
         SizeToContent = SizeToContent.Height;
         Width = 270;
-        WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        WindowStartupLocation = WindowStartupLocation.Manual;
+        var display = Screen.AtCursor; // centred on the display you are working on
+        Left = display.Bounds.Left / display.Scale + (display.Bounds.Width / display.Scale - Width) / 2;
+        Top = display.Bounds.Top / display.Scale + display.Bounds.Height / display.Scale * 0.3;
         Title = "MacSkin";
         SetResourceReference(FontFamilyProperty, "UiFont");
         SetResourceReference(ForegroundProperty, "Fg");
