@@ -250,6 +250,17 @@ public partial class SettingsWindow : Window
         Buttons(("Mode sombre", () => Appearance.SetDarkMode(true), Theme.Dark),
                 ("Mode clair", () => Appearance.SetDarkMode(false), !Theme.Dark));
         Note("Le Dock, la barre des menus, les menus et ces réglages suivent automatiquement le mode de Windows.");
+
+        Card("Police");
+        Note($"Police utilisée : {Theme.FontName}. MacSkin fournit Inter ; pour le rendu exact de macOS, télécharge SF Pro sur le site d'Apple "
+           + "et dépose ses fichiers (.otf) dans le dossier des polices de MacSkin. Elle sera utilisée au prochain démarrage de MacSkin.");
+        Buttons(("Ouvrir le dossier des polices", () =>
+                {
+                    var dir = System.IO.Path.Combine(Config.Dir, "Fonts");
+                    System.IO.Directory.CreateDirectory(dir);
+                    Win.Run("explorer.exe", $"\"{dir}\"");
+                }, false),
+                ("Télécharger SF Pro (Apple)", () => Win.Run("https://developer.apple.com/fonts/"), false));
     }
 
     void About()

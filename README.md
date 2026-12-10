@@ -109,6 +109,9 @@ dotnet publish -c Release -o publish
 ```
 </details>
 
+### Police SF Pro (facultatif)
+MacSkin utilise **Inter** (libre, très proche). Pour le rendu exact de macOS, télécharge **SF Pro** sur le [site d'Apple](https://developer.apple.com/fonts/) (licence Apple à accepter), puis dépose les fichiers `.otf` (SF Pro Text de préférence) dans `%APPDATA%\MacSkin\Fonts` — Réglages → Apparence → *Ouvrir le dossier des polices*. MacSkin l'utilise au démarrage suivant. Les polices d'Apple ne sont pas fournies avec MacSkin.
+
 ## 🎛️ Utilisation
 
 | Action | Comment |

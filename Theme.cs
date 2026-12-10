@@ -35,6 +35,10 @@ internal static class Theme
 
     static readonly string[] Preferred = { "SF Pro Text", "SF Pro", "SF Pro Display" };
 
+    /// <summary>Name of the font in use (shown in the settings).</summary>
+    public static string FontName => Application.Current.Resources["UiFont"] is FontFamily f
+        ? f.Source.Split(',')[0].Split('#').Last().Trim() : "Inter";
+
     /// <summary>
     /// SF Pro if the user has it — installed in Windows, or font files they put in %APPDATA%\MacSkin\Fonts
     /// (MacSkin never ships Apple's fonts) — otherwise the bundled Inter.
