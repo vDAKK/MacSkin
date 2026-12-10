@@ -611,14 +611,108 @@ internal sealed class SoundPanel : MacPanel
         vol.ValueChanged += (_, e) => AudioControl.Volume = e.NewValue / 100.0;
         Body.Children.Add(vol);
         Body.Children.Add(Sep());
-        Body.Children.Add(Link("Mélangeur de volume…", () => Keys.Chord(Keys.WinKey, Keys.Ctrl, (byte)'V')));
+        var h = Text("Sortie", 11.5, FontWeights.SemiBold, dim: true);
+        h.Margin = new Thickness(6, 2, 0, 4);
+        Body.Children.Add(h);
+        Body.Children.Add(outputs);
+        Body.Children.Add(Sep());
+        Body.Children.Add(Link("Volume des apps…", () => Win.Run("ms-settings:apps-volume")));
         Body.Children.Add(Link("Réglages Son…", () => Win.Run("ms-settings:sound")));
     }
+
+    readonly StackPanel outputs = new();
 
     protected override Task LoadAsync()
     {
         vol.Value = (AudioControl.Muted ? 0 : AudioControl.Volume ?? 0.5) * 100;
+        outputs.Children.Clear();
+        // macOS sound menu: every output, the current one checked; a click switches to it
+        foreach (var o in AudioControl.Outputs().OrderBy(o => o.Name, StringComparer.CurrentCultureIgnoreCase))
+        {
+            var d = new DockPanel();
+            var badge = new Badge("\uE767", 24) { On = o.IsDefault };
+            d.Children.Add(badge);
+            var t = Text(o.Name);
+            t.Margin = new Thickness(9, 0, 6, 0);
+            d.Children.Add(t);
+            var id = o.Id;
+            outputs.Children.Add(Row(d, () => { AudioControl.SetDefaultOutput(id); _ = LoadAsync(); }, 6));
+        }
         return Task.CompletedTask;
+    }
+}
+
+// ======================= Calendar (clock) =======================
+
+/// <summary>Clicking the clock: today's date and a month calendar (‹ › to change month), like macOS' Notification Centre widget.</summary>
+internal sealed class CalendarPanel : MacPanel
+{
+    DateTime month = new(DateTime.Today.Year, DateTime.Today.Month, 1);
+    readonly TextBlock title = Text("", 13, FontWeights.SemiBold);
+    readonly UniformGrid grid = new() { Columns = 7 };
+
+    public CalendarPanel() : base(300)
+    {
+        var culture = System.Globalization.CultureInfo.CurrentCulture;
+        var today = DateTime.Today;
+        var big = Text(culture.TextInfo.ToTitleCase(today.ToString("dddd", culture)), 12, FontWeights.SemiBold, dim: true);
+        big.Margin = new Thickness(6, 0, 0, 0);
+        var date = Text(today.ToString("d MMMM yyyy", culture), 20, FontWeights.SemiBold);
+        date.Margin = new Thickness(6, 0, 0, 10);
+        Body.Children.Add(big);
+        Body.Children.Add(date);
+
+        var head = new DockPanel { Margin = new Thickness(6, 0, 2, 6) };
+        var next = Arrow("\uE76C", 1);
+        var prev = Arrow("\uE76B", -1);
+        DockPanel.SetDock(next, System.Windows.Controls.Dock.Right);
+        DockPanel.SetDock(prev, System.Windows.Controls.Dock.Right);
+        head.Children.Add(next);
+        head.Children.Add(prev);
+        head.Children.Add(title);
+        Body.Children.Add(head);
+
+        var names = new UniformGrid { Columns = 7, Margin = new Thickness(0, 0, 0, 2) };
+        var first = culture.DateTimeFormat.FirstDayOfWeek;
+        for (int i = 0; i < 7; i++)
+        {
+            var dn = culture.DateTimeFormat.AbbreviatedDayNames[((int)first + i) % 7];
+            var t = Text(dn.TrimEnd('.').Substring(0, Math.Min(3, dn.Length)), 10.5, FontWeights.SemiBold, dim: true);
+            t.HorizontalAlignment = HorizontalAlignment.Center;
+            names.Children.Add(t);
+        }
+        Body.Children.Add(names);
+        Body.Children.Add(grid);
+        Body.Children.Add(Sep());
+        Body.Children.Add(Link("Notifications Windows…", () => Keys.Chord(Keys.WinKey, (byte)'N')));
+        Body.Children.Add(Link("Réglages Date et heure…", () => Win.Run("ms-settings:dateandtime")));
+        Fill();
+    }
+
+    UIElement Arrow(string glyph, int delta)
+    {
+        var t = new TextBlock { Text = glyph, FontFamily = IconFont, FontSize = 11, Width = 26, TextAlignment = TextAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        return Row(t, () => { month = month.AddMonths(delta); Fill(); }, 2);
+    }
+
+    void Fill()
+    {
+        var culture = System.Globalization.CultureInfo.CurrentCulture;
+        title.Text = culture.TextInfo.ToTitleCase(month.ToString("MMMM yyyy", culture));
+        grid.Children.Clear();
+        int offset = ((int)month.DayOfWeek - (int)culture.DateTimeFormat.FirstDayOfWeek + 7) % 7;
+        var start = month.AddDays(-offset);
+        for (int i = 0; i < 42; i++)
+        {
+            var d = start.AddDays(i);
+            bool inMonth = d.Month == month.Month, isToday = d == DateTime.Today;
+            var t = new TextBlock { Text = d.Day.ToString(), FontSize = 12, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+            var cell = new Border { Width = 28, Height = 28, CornerRadius = new CornerRadius(14), Child = t, Margin = new Thickness(0, 1, 0, 1) };
+            if (isToday) { cell.SetResourceReference(Border.BackgroundProperty, "Accent"); t.Foreground = Brushes.White; t.FontWeight = FontWeights.SemiBold; }
+            else if (!inMonth) t.SetResourceReference(TextBlock.ForegroundProperty, "SubFg");
+            if (!inMonth) t.Opacity = 0.55;
+            grid.Children.Add(cell);
+        }
     }
 }
 

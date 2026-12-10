@@ -78,7 +78,7 @@
             <Ellipse Canvas.Left="0" Canvas.Top="8" Width="6" Height="6" Fill="{DynamicResource BarFg}"/>
           </Canvas>
         </Button>
-        <Button Style="{StaticResource BarButton}" Click="Clock_Click" Padding="9,0,10,0">
+        <Button x:Name="ClockBtn" Style="{StaticResource BarButton}" Click="Clock_Click" Padding="9,0,10,0">
           <TextBlock x:Name="ClockText"/>
         </Button>
       </StackPanel>

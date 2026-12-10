@@ -58,6 +58,7 @@ public partial class MenuBarWindow : Window
         Native.RegisterShellHookWindow(h);
         System.Windows.Interop.HwndSource.FromHwnd(h).AddHook((IntPtr hw, int msg, IntPtr w, IntPtr l, ref bool handled) =>
         {
+            if (msg == 0x0312 && w.ToInt32() == HotkeySpotlight) { MacPanel.Current?.CloseAnimated(); Spotlight.Toggle(); handled = true; return IntPtr.Zero; } // WM_HOTKEY
             if (msg == shellMsg)
             {
                 int code = w.ToInt32();
@@ -67,6 +68,7 @@ public partial class MenuBarWindow : Window
             return IntPtr.Zero;
         });
 
+        SetSpotlightHotkey(App.Cfg.SpotlightHotkey);
         fgDelegate = OnForeground;
         hook = Native.SetWinEventHook(3, 3, IntPtr.Zero, fgDelegate, 0, 0, 0x2); // EVENT_SYSTEM_FOREGROUND, skip own process
         OnForeground(IntPtr.Zero, 3, Native.GetForegroundWindow(), 0, 0, 0, 0);
@@ -78,6 +80,20 @@ public partial class MenuBarWindow : Window
             appBar.SetThickness((int)Math.Round(BarHeight * Screen.Scale));
             App.DockCtl?.ApplyConfig();
         });
+    }
+
+    const int HotkeySpotlight = 1;
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr h, int id, uint mods, uint vk);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr h, int id);
+
+    /// <summary>Alt+Espace → Spotlight. Returns false when another app (PowerToys Run…) already owns it.</summary>
+    public bool SetSpotlightHotkey(bool on)
+    {
+        UnregisterHotKey(h, HotkeySpotlight);
+        if (!on) return true;
+        bool ok = RegisterHotKey(h, HotkeySpotlight, 0x0001 | 0x4000, 0x20); // MOD_ALT | MOD_NOREPEAT, VK_SPACE
+        if (!ok) App.Log("Alt+Espace déjà utilisé par une autre app : raccourci Spotlight non enregistré");
+        return ok;
     }
 
     static bool IsRealFullscreen()
@@ -173,6 +189,7 @@ public partial class MenuBarWindow : Window
         yield return NetBtn;
         yield return VolBtn;
         yield return CCBtn;
+        yield return ClockBtn;
     }
 
     /// <summary>True when this click should only close the menu that was just open on the same title.</summary>
@@ -569,7 +586,7 @@ public partial class MenuBarWindow : Window
     void Volume_Click(object s, RoutedEventArgs e) => TogglePanel(VolBtn, () => new SoundPanel(), false);
     void Search_Click(object s, RoutedEventArgs e) { MacPanel.Current?.CloseAnimated(); Spotlight.Toggle(); }
     void ControlCenter_Click(object s, RoutedEventArgs e) => TogglePanel(CCBtn, () => new ControlCenterPanel(), true);
-    void Clock_Click(object s, RoutedEventArgs e) => Keys.Chord(Keys.WinKey, (byte)'N');
+    void Clock_Click(object s, RoutedEventArgs e) => TogglePanel(ClockBtn, () => new CalendarPanel(), true);
 
     void UpdateClock()
     {

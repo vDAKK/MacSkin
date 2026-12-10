@@ -184,6 +184,13 @@ public partial class SettingsWindow : Window
             "Désactivé : barre en verre dépoli.");
         Switch("Icônes de notification (tray)", cfg.TrayEnabled, App.SetTray,
             "Les icônes des apps en arrière-plan, à droite de la barre.");
+        Switch("Spotlight avec Alt+Espace", cfg.SpotlightHotkey, v =>
+            {
+                cfg.SpotlightHotkey = v; Save();
+                if (App.Bar?.SetSpotlightHotkey(v) == false)
+                    MacAlert.Info("Alt+Espace est déjà utilisé", "Une autre app (PowerToys Run, Palette de commandes…) a déjà ce raccourci. Change-le dans cette app, puis réactive cette option.");
+            },
+            "La loupe de la barre des menus ouvre aussi Spotlight.");
         Switch("Menus de l'app active", cfg.AppMenus, v => { cfg.AppMenus = v; Save(); },
             "Affiche les vrais menus de l'app au premier plan (Bloc-notes, VS Code, Notepad++…). Sinon : Fichier, Édition, Présentation, Fenêtre, Aide.");
     }

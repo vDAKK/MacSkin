@@ -492,7 +492,13 @@ internal sealed class Dock
         if (it.Kind == DockKind.Trash)
         {
             Add("Ouvrir", () => Click(it));
-            Add("Vider la corbeille", () => Native.SHEmptyRecycleBin(IntPtr.Zero, null, 0));
+            Add("Vider la corbeille", () =>
+            {
+                // macOS-style confirmation, then no Windows dialog / progress window / sound
+                if (MacAlert.Confirm("Voulez-vous vraiment supprimer définitivement les éléments de la corbeille ?",
+                        "Vous ne pourrez pas annuler cette action.", "Vider la corbeille", destructive: true))
+                    Native.SHEmptyRecycleBin(IntPtr.Zero, null, 0x7); // SHERB_NOCONFIRMATION | NOPROGRESSUI | NOSOUND
+            });
         }
         else if (it.Kind == DockKind.Launchpad)
         {

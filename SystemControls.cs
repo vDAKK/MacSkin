@@ -16,7 +16,7 @@ internal class MMDeviceEnumeratorCom { }
 [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 internal interface IMMDeviceEnumerator
 {
-    [PreserveSig] int EnumAudioEndpoints(int dataFlow, int mask, out IntPtr devices);
+    [PreserveSig] int EnumAudioEndpoints(int dataFlow, int mask, out IMMDeviceCollection devices);
     [PreserveSig] int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice device);
 }
 
@@ -24,7 +24,53 @@ internal interface IMMDeviceEnumerator
 internal interface IMMDevice
 {
     [PreserveSig] int Activate(ref Guid iid, int clsCtx, IntPtr p, [MarshalAs(UnmanagedType.IUnknown)] out object o);
+    [PreserveSig] int OpenPropertyStore(int access, out IPropertyStore store);
+    [PreserveSig] int GetId([MarshalAs(UnmanagedType.LPWStr)] out string id);
 }
+
+[ComImport, Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+internal interface IMMDeviceCollection
+{
+    [PreserveSig] int GetCount(out uint n);
+    [PreserveSig] int Item(uint i, out IMMDevice device);
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct PROPERTYKEY { public Guid fmtid; public int pid; }
+
+[StructLayout(LayoutKind.Explicit)]
+internal struct PROPVARIANT { [FieldOffset(0)] public ushort vt; [FieldOffset(8)] public IntPtr p; [FieldOffset(16)] public IntPtr p2; }
+
+[ComImport, Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+internal interface IPropertyStore
+{
+    [PreserveSig] int GetCount(out uint n);
+    [PreserveSig] int GetAt(uint i, out PROPERTYKEY key);
+    [PreserveSig] int GetValue(ref PROPERTYKEY key, out PROPVARIANT value);
+}
+
+// Undocumented but stable since Windows 7: the only way to change the default output device.
+[ComImport, Guid("870AF99C-171D-4F9E-AF0D-E63DF40C2BC9")]
+internal class PolicyConfigCom { }
+
+[ComImport, Guid("F8679F50-850A-41CF-9C72-430F290290C8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+internal interface IPolicyConfig
+{
+    [PreserveSig] int GetMixFormat(string id, IntPtr f);
+    [PreserveSig] int GetDeviceFormat(string id, int def, IntPtr f);
+    [PreserveSig] int ResetDeviceFormat(string id);
+    [PreserveSig] int SetDeviceFormat(string id, IntPtr f, IntPtr m);
+    [PreserveSig] int GetProcessingPeriod(string id, int def, IntPtr a, IntPtr b);
+    [PreserveSig] int SetProcessingPeriod(string id, IntPtr p);
+    [PreserveSig] int GetShareMode(string id, IntPtr m);
+    [PreserveSig] int SetShareMode(string id, IntPtr m);
+    [PreserveSig] int GetPropertyValue(string id, IntPtr key, IntPtr v);
+    [PreserveSig] int SetPropertyValue(string id, IntPtr key, IntPtr v);
+    [PreserveSig] int SetDefaultEndpoint([MarshalAs(UnmanagedType.LPWStr)] string id, int role);
+    [PreserveSig] int SetEndpointVisibility(string id, int visible);
+}
+
+internal sealed record AudioOutput(string Id, string Name, bool IsDefault);
 
 [ComImport, Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 internal interface IAudioEndpointVolume
@@ -74,6 +120,47 @@ internal static class AudioControl
             }
             catch (Exception ex) { App.Log(ex); }
         }
+    }
+
+    /// <summary>Active output devices (speakers, headphones, monitors…), the default one flagged.</summary>
+    public static List<AudioOutput> Outputs()
+    {
+        var list = new List<AudioOutput>();
+        try
+        {
+            var en = (IMMDeviceEnumerator)new MMDeviceEnumeratorCom();
+            string def = null;
+            if (en.GetDefaultAudioEndpoint(0, 1, out var d) == 0 && d != null) d.GetId(out def);
+            if (en.EnumAudioEndpoints(0, 1, out var col) != 0 || col == null) return list; // eRender, DEVICE_STATE_ACTIVE
+            col.GetCount(out uint n);
+            var key = new PROPERTYKEY { fmtid = new Guid("A45C254E-DF1C-4EFD-8020-67D146A850E0"), pid = 14 }; // PKEY_Device_FriendlyName
+            for (uint i = 0; i < n; i++)
+            {
+                if (col.Item(i, out var dev) != 0 || dev == null) continue;
+                dev.GetId(out string id);
+                string name = id;
+                if (dev.OpenPropertyStore(0, out var ps) == 0 && ps.GetValue(ref key, out var v) == 0 && v.vt == 31) // VT_LPWSTR
+                {
+                    name = Marshal.PtrToStringUni(v.p);
+                    PropVariantClear(ref v);
+                }
+                list.Add(new AudioOutput(id, name, id == def));
+            }
+        }
+        catch (Exception ex) { App.Log(ex); }
+        return list;
+    }
+
+    [DllImport("ole32.dll")] static extern int PropVariantClear(ref PROPVARIANT v);
+
+    public static void SetDefaultOutput(string id)
+    {
+        try
+        {
+            var pc = (IPolicyConfig)new PolicyConfigCom();
+            for (int role = 0; role < 3; role++) pc.SetDefaultEndpoint(id, role); // console, multimedia, communications
+        }
+        catch (Exception ex) { App.Log(ex); }
     }
 
     public static bool Muted
