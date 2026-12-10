@@ -1,0 +1,40 @@
+# Push a tag such as v1.3.0 → builds MacSkin.exe and publishes it as a GitHub release.
+# The app's updater downloads MacSkin.exe from the latest release and checks it against MacSkin.exe.sha256.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Build
+        shell: pwsh
+        run: |
+          $version = '${{ github.ref_name }}'.TrimStart('v')
+          dotnet publish MacSkin.csproj -c Release -o publish -p:Version=$version
+
+      - name: Checksum
+        shell: pwsh
+        run: |
+          $hash = (Get-FileHash publish/MacSkin.exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  MacSkin.exe" | Out-File -Encoding ascii -NoNewline publish/MacSkin.exe.sha256
+
+      - name: Publish release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create '${{ github.ref_name }}' publish/MacSkin.exe publish/MacSkin.exe.sha256 `
+            "scripts/Restaurer Windows.cmd" --title 'MacSkin ${{ github.ref_name }}' --generate-notes

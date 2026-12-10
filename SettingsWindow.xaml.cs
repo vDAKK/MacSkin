@@ -184,6 +184,8 @@ public partial class SettingsWindow : Window
             "Désactivé : barre en verre dépoli.");
         Switch("Icônes de notification (tray)", cfg.TrayEnabled, App.SetTray,
             "Les icônes des apps en arrière-plan, à droite de la barre.");
+        Switch("Menus de l'app active", cfg.AppMenus, v => { cfg.AppMenus = v; Save(); },
+            "Affiche les vrais menus de l'app au premier plan (Bloc-notes, VS Code, Notepad++…). Sinon : Fichier, Édition, Présentation, Fenêtre, Aide.");
     }
 
     void DockPage()
@@ -240,6 +242,11 @@ public partial class SettingsWindow : Window
         Card();
         var v = typeof(App).Assembly.GetName().Version;
         Note($"MacSkin {v?.ToString(3)}\nLook macOS pour Windows : barre des menus, Dock, Apps, Centre de contrôle.\n\nPolice : Inter (SIL Open Font License). Tray : ManagedShell (Apache 2.0).");
+        Card("Mises à jour");
+        Switch("Installer automatiquement les mises à jour", cfg.AutoUpdate, v => { cfg.AutoUpdate = v; Save(); },
+            "MacSkin vérifie les nouvelles versions publiées sur GitHub toutes les 6 heures et redémarre tout seul après l'installation.");
+        Buttons(("Rechercher les mises à jour…", () => _ = Updater.CheckAsync(manual: true), true));
+        Card();
         Buttons(("Ouvrir le dossier de MacSkin", () => Win.Run("explorer.exe", $"\"{AppContext.BaseDirectory}\""), false),
                 ("Ouvrir le dossier des réglages", () => Win.Run("explorer.exe", $"\"{Config.Dir}\""), false));
     }

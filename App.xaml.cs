@@ -29,6 +29,7 @@ public partial class App : Application
             return;
         }
 
+        Updater.OnStartup(e.Args); // after an update: let the previous instance exit first
         mutex = new Mutex(true, "MacSkin.SingleInstance", out bool first);
         if (!first)
         {
@@ -45,6 +46,7 @@ public partial class App : Application
         Resources[SystemParameters.MenuPopupAnimationKey] = System.Windows.Controls.Primitives.PopupAnimation.None;
         Theme.Init();
         EventManager.RegisterClassHandler(typeof(System.Windows.Controls.ContextMenu), System.Windows.Controls.ContextMenu.OpenedEvent, new RoutedEventHandler(Glass.OnMenuOpened));
+        EventManager.RegisterClassHandler(typeof(System.Windows.Controls.MenuItem), System.Windows.Controls.MenuItem.SubmenuOpenedEvent, new RoutedEventHandler(Glass.OnSubmenuOpened));
         if (Cfg.HideTaskbar) TaskbarHider.Hide(Cfg);
         if (Cfg.StyleWindows) WindowStyler.Start();
         Launchpad.Preload();
@@ -72,6 +74,7 @@ public partial class App : Application
         }
 
         SessionEnding += (_, _) => SafeRestore();
+        Updater.Start();
     }
 
     public static void ShowSettings()

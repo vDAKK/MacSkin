@@ -29,6 +29,8 @@ public sealed class Config
     public bool MenuBarEnabled { get; set; } = true;
     public bool DockEnabled { get; set; } = true;
     public bool TrayEnabled { get; set; } = true;         // notification icons in the menu bar
+    public bool AppMenus { get; set; } = true;            // the active app's own menus in the menu bar
+    public bool AutoUpdate { get; set; } = true;          // install new GitHub releases automatically
     public bool FirstRunDone { get; set; }
     public string PrevWallpaper { get; set; }
     public int? PrevTaskbarState { get; set; }

@@ -23,7 +23,9 @@ Write-Host '› Compilation…' -ForegroundColor Cyan
 dotnet publish (Join-Path $root 'MacSkin.csproj') -c Release -o (Join-Path $root 'publish') | Out-Null
 
 Write-Host '› Installation dans' $dest -ForegroundColor Cyan
-Get-Process MacSkin -ErrorAction SilentlyContinue | Stop-Process -Force
+$running = Get-Process MacSkin -ErrorAction SilentlyContinue
+$running | Stop-Process -Force
+$running | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue  # the exe stays locked until the process is gone
 New-Item -ItemType Directory -Force $dest | Out-Null
 Copy-Item (Join-Path $root 'publish\MacSkin.exe') $dest -Force
 Copy-Item (Join-Path $root 'Fonts\Inter-LICENSE.txt') $dest -Force

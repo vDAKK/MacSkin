@@ -127,6 +127,7 @@ public partial class MenuBarWindow : Window
         {
             target = IntPtr.Zero;
             SetAppName("Explorateur", null);
+            LoadAppMenus(IntPtr.Zero, null);
         }
         else if (!WindowTracker.IsShellSurface(hwnd))
         {
@@ -137,6 +138,7 @@ public partial class MenuBarWindow : Window
             string name = Launchpad.NameForAumid(Win.Aumid(real)) ?? WindowTracker.FriendlyName(path);
             if (string.IsNullOrEmpty(name) || name.Equals("Application Frame Host", StringComparison.OrdinalIgnoreCase)) name = Win.Title(hwnd);
             SetAppName(name, path);
+            LoadAppMenus(hwnd, path);
         }
         App.DockCtl?.RefreshSoon();
     }
@@ -165,8 +167,8 @@ public partial class MenuBarWindow : Window
     {
         yield return LogoBtn;
         yield return AppBtn;
-        foreach (var b in ((Panel)LogoBtn.Parent).Children.OfType<Button>())
-            if (b.Tag is string) yield return b;
+        foreach (var b in MenuStrip.Children.OfType<Button>())
+            if (b != LogoBtn && b != AppBtn && b.Visibility == Visibility.Visible) yield return b;
         yield return BatteryBtn;
         yield return NetBtn;
         yield return VolBtn;
@@ -369,6 +371,89 @@ public partial class MenuBarWindow : Window
         }
         Glass.PrepareMenuHost(this);
         cm.IsOpen = true;
+    }
+
+    // ---------------- the active app's own menus ----------------
+
+    int menuToken;
+    readonly Dictionary<IntPtr, (DateTime At, List<AppMenuTitle> Menus)> uiaCache = new();
+
+    /// <summary>
+    /// Shows the real menus of the active app (Win32 menu bar, or one found with UI Automation),
+    /// or the generic Fichier / Édition / Présentation / Fenêtre / Aide menus when it has none.
+    /// </summary>
+    void LoadAppMenus(IntPtr hwnd, string path)
+    {
+        int token = ++menuToken;
+        if (hwnd == IntPtr.Zero || !App.Cfg.AppMenus) { ShowAppMenus(null); return; }
+        List<AppMenuTitle> w32 = null;
+        try { w32 = AppMenus.ReadWin32(hwnd); } catch (Exception ex) { App.Log(ex); }
+        if (w32 != null) { ShowAppMenus(w32); return; }
+        if (!AppMenus.CanProbe(hwnd, path)) { ShowAppMenus(null); return; }
+        if (uiaCache.TryGetValue(hwnd, out var c) && (DateTime.Now - c.At).TotalSeconds < 45) { ShowAppMenus(c.Menus); return; }
+        ShowAppMenus(null);
+        Task.Run(() =>
+        {
+            List<AppMenuTitle> found = null;
+            try { found = AppMenus.ReadUia(hwnd); } catch (Exception ex) { Debug.WriteLine(ex); }
+            Dispatcher.BeginInvoke(() =>
+            {
+                if (uiaCache.Count > 64)
+                    foreach (var k in uiaCache.Keys.Where(k => !Native.IsWindow(k)).ToList()) uiaCache.Remove(k);
+                uiaCache[hwnd] = (DateTime.Now, found);
+                if (token == menuToken && found != null) ShowAppMenus(found);
+            });
+        });
+    }
+
+    void ShowAppMenus(List<AppMenuTitle> menus)
+    {
+        foreach (var old in MenuStrip.Children.OfType<Button>().Where(b => b.Tag is AppMenuTitle).ToList())
+            MenuStrip.Children.Remove(old);
+        bool generic = menus == null;
+        foreach (var b in MenuStrip.Children.OfType<Button>())
+            if (b.Tag is string) b.Visibility = generic ? Visibility.Visible : Visibility.Collapsed;
+        if (generic) return;
+        var style = (Style)FindResource("BarButton");
+        foreach (var m in menus)
+        {
+            var b = new Button { Style = style, Content = m.Title, Tag = m };
+            b.Click += AppMenu_Click;
+            MenuStrip.Children.Add(b);
+        }
+    }
+
+    void AppMenu_Click(object s, RoutedEventArgs e)
+    {
+        var btn = (Button)s;
+        if (ClosingClick(btn) || btn.Tag is not AppMenuTitle t) return;
+        if (t.Uia != null)
+        {
+            // toolkits without a Win32 menu: open the app's own menu (it keeps focus, so no glass host here)
+            MacPanel.Current?.CloseAnimated();
+            Task.Run(() => AppMenus.OpenUia(t));
+            return;
+        }
+        List<AppMenuEntry> items;
+        try { items = AppMenus.ReadPopup(t.Hwnd, t.SubMenu, t.Index); }
+        catch (Exception ex) { App.Log(ex); return; }
+        if (items.Count == 0) return;
+        var cm = NewMenu(btn);
+        FillMenu(cm.Items, items, t.Hwnd);
+        Glass.PrepareMenuHost(this);
+        cm.IsOpen = true;
+    }
+
+    static void FillMenu(ItemCollection into, List<AppMenuEntry> items, IntPtr hwnd)
+    {
+        foreach (var it in items)
+        {
+            if (it.Separator) { into.Add(new Separator()); continue; }
+            var mi = new MenuItem { Header = it.Text, InputGestureText = it.Gesture ?? "", IsEnabled = it.Enabled, IsChecked = it.Checked };
+            if (it.Children is { Count: > 0 }) FillMenu(mi.Items, it.Children, hwnd);
+            else { uint id = it.Id; mi.Click += (_, _) => AppMenus.Run(hwnd, id); }
+            into.Add(mi);
+        }
     }
 
     // ---------------- tray (menu bar extras) ----------------

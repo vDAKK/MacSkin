@@ -1,0 +1,215 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Windows.Automation;
+
+namespace MacSkin;
+
+/// <summary>One top-level menu of the foreground app (shown as a title in the menu bar).</summary>
+internal sealed class AppMenuTitle
+{
+    public string Title;
+    public IntPtr Hwnd;              // the app window that owns the menu
+    public IntPtr SubMenu;           // Win32 menus: the popup HMENU, rebuilt as a glass menu on click
+    public int Index;
+    public AutomationElement Uia;    // UI Automation menus: expanded in the app itself on click
+}
+
+/// <summary>One entry of a Win32 popup menu, read from another process.</summary>
+internal sealed class AppMenuEntry
+{
+    public string Text, Gesture;
+    public uint Id;
+    public bool Separator, Enabled, Checked;
+    public List<AppMenuEntry> Children; // non-null for submenus
+}
+
+/// <summary>
+/// Reads the real menus of the foreground app, macOS style:
+/// classic Win32 menu bars (HMENU) are rebuilt item by item and run with WM_COMMAND;
+/// other toolkits (WinUI, Qt, WPF, VS Code…) are found with UI Automation and their own menu is opened.
+/// </summary>
+internal static class AppMenus
+{
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct MENUITEMINFO
+    {
+        public uint cbSize, fMask, fType, fState, wID;
+        public IntPtr hSubMenu, hbmpChecked, hbmpUnchecked, dwItemData, dwTypeData;
+        public uint cch;
+        public IntPtr hbmpItem;
+    }
+
+    [DllImport("user32.dll")] static extern IntPtr GetMenu(IntPtr h);
+    [DllImport("user32.dll")] static extern bool IsMenu(IntPtr m);
+    [DllImport("user32.dll")] static extern int GetMenuItemCount(IntPtr m);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool GetMenuItemInfo(IntPtr m, uint item, bool byPos, ref MENUITEMINFO mii);
+    [DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr h, uint msg, IntPtr w, IntPtr l, uint flags, uint timeout, out IntPtr result);
+    [DllImport("user32.dll")] static extern void mouse_event(uint flags, int dx, int dy, uint data, UIntPtr extra);
+
+    const uint MIIM_STATE = 0x1, MIIM_ID = 0x2, MIIM_SUBMENU = 0x4, MIIM_STRING = 0x40, MIIM_FTYPE = 0x100;
+    const uint MFT_SEPARATOR = 0x800, MFS_DISABLED = 0x3, MFS_CHECKED = 0x8;
+    const uint WM_COMMAND = 0x111, WM_INITMENU = 0x116, WM_INITMENUPOPUP = 0x117;
+    const uint SMTO_ABORTIFHUNG = 0x2;
+
+    // ---------------- Win32 menus ----------------
+
+    /// <summary>Top-level titles of a classic Win32 menu bar, or null when the window has none.</summary>
+    public static List<AppMenuTitle> ReadWin32(IntPtr hwnd)
+    {
+        var menu = GetMenu(hwnd);
+        if (menu == IntPtr.Zero || !IsMenu(menu)) return null;
+        int n = GetMenuItemCount(menu);
+        if (n <= 0) return null;
+        var list = new List<AppMenuTitle>();
+        for (int i = 0; i < n; i++)
+        {
+            var mii = Info(menu, i, out string text);
+            if (mii.hSubMenu == IntPtr.Zero || (mii.fType & MFT_SEPARATOR) != 0) continue;
+            var (title, _) = Clean(text);
+            if (string.IsNullOrWhiteSpace(title)) continue;
+            list.Add(new AppMenuTitle { Title = title, Hwnd = hwnd, SubMenu = mii.hSubMenu, Index = i });
+        }
+        return list.Count > 0 ? list : null;
+    }
+
+    /// <summary>Items of a popup menu, after letting the app update them (enabled / checked / recent files).</summary>
+    public static List<AppMenuEntry> ReadPopup(IntPtr hwnd, IntPtr popup, int index, bool init = true, int depth = 0)
+    {
+        if (init)
+        {
+            if (depth == 0) SendMessageTimeout(hwnd, WM_INITMENU, GetMenu(hwnd), IntPtr.Zero, SMTO_ABORTIFHUNG, 150, out _);
+            SendMessageTimeout(hwnd, WM_INITMENUPOPUP, popup, new IntPtr(index & 0xFFFF), SMTO_ABORTIFHUNG, 150, out _);
+        }
+        var list = new List<AppMenuEntry>();
+        if (!IsMenu(popup)) return list;
+        int n = GetMenuItemCount(popup);
+        for (int i = 0; i < n; i++)
+        {
+            var mii = Info(popup, i, out string text);
+            if ((mii.fType & MFT_SEPARATOR) != 0)
+            {
+                if (list.Count > 0 && !list[^1].Separator) list.Add(new AppMenuEntry { Separator = true });
+                continue;
+            }
+            var (label, gesture) = Clean(text);
+            if (string.IsNullOrWhiteSpace(label)) continue; // owner-drawn / bitmap items: nothing to show
+            var e = new AppMenuEntry
+            {
+                Text = label, Gesture = gesture, Id = mii.wID,
+                Enabled = (mii.fState & MFS_DISABLED) == 0,
+                Checked = (mii.fState & MFS_CHECKED) != 0,
+            };
+            if (mii.hSubMenu != IntPtr.Zero && depth < 4) e.Children = ReadPopup(hwnd, mii.hSubMenu, i, init, depth + 1);
+            list.Add(e);
+        }
+        if (list.Count > 0 && list[^1].Separator) list.RemoveAt(list.Count - 1);
+        return list;
+    }
+
+    public static void Run(IntPtr hwnd, uint id) => Native.PostMessage(hwnd, WM_COMMAND, new IntPtr(id & 0xFFFF), IntPtr.Zero);
+
+    static MENUITEMINFO Info(IntPtr menu, int pos, out string text)
+    {
+        var mii = new MENUITEMINFO { cbSize = (uint)Marshal.SizeOf<MENUITEMINFO>(), fMask = MIIM_STATE | MIIM_ID | MIIM_SUBMENU | MIIM_FTYPE | MIIM_STRING };
+        text = null;
+        if (!GetMenuItemInfo(menu, (uint)pos, true, ref mii)) return mii;
+        if (mii.cch == 0 || (mii.fType & MFT_SEPARATOR) != 0) return mii;
+        uint cch = mii.cch + 1;
+        var buf = Marshal.AllocHGlobal((int)cch * 2);
+        try
+        {
+            mii.dwTypeData = buf;
+            mii.cch = cch;
+            if (GetMenuItemInfo(menu, (uint)pos, true, ref mii)) text = Marshal.PtrToStringUni(buf);
+        }
+        finally { Marshal.FreeHGlobal(buf); mii.dwTypeData = IntPtr.Zero; }
+        return mii;
+    }
+
+    /// <summary>"&amp;Fichier\tCtrl+N" → ("Fichier", "Ctrl+N").</summary>
+    static (string, string) Clean(string raw)
+    {
+        if (string.IsNullOrEmpty(raw)) return (raw, "");
+        string gesture = "";
+        int tab = raw.IndexOf('\t');
+        if (tab >= 0) { gesture = raw[(tab + 1)..].Trim(); raw = raw[..tab]; }
+        var sb = new StringBuilder(raw.Length);
+        for (int i = 0; i < raw.Length; i++)
+        {
+            if (raw[i] == '&') { if (i + 1 < raw.Length && raw[i + 1] == '&') { sb.Append('&'); i++; } continue; }
+            sb.Append(raw[i]);
+        }
+        return (sb.ToString().Trim(), gesture);
+    }
+
+    // ---------------- UI Automation menus ----------------
+
+    // Chromium/Electron turn on their (costly) accessibility mode for any UI Automation client, and VS Code then
+    // assumes a screen reader. Only probe the Electron editors whose menu bar we want; skip other Chromium windows.
+    static readonly string[] ChromiumAllowed = { "code", "code - insiders", "cursor", "vscodium", "windsurf", "kiro", "trae" };
+
+    public static bool CanProbe(IntPtr hwnd, string path)
+    {
+        if (string.IsNullOrEmpty(path)) return false;
+        var exe = System.IO.Path.GetFileNameWithoutExtension(path).ToLowerInvariant();
+        if (exe is "explorer" or "applicationframehost" or "searchhost" or "startmenuexperiencehost" or "shellexperiencehost") return false;
+        if (Win.Class(hwnd).StartsWith("Chrome_WidgetWin", StringComparison.Ordinal)) return ChromiumAllowed.Contains(exe);
+        if (Win.Class(hwnd).StartsWith("MozillaWindowClass", StringComparison.Ordinal)) return false;
+        return true;
+    }
+
+    static readonly Condition MenuBarCond = new AndCondition(
+        new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.MenuBar),
+        new NotCondition(new PropertyCondition(AutomationElement.AutomationIdProperty, "SystemMenuBar")),
+        new NotCondition(new PropertyCondition(AutomationElement.AutomationIdProperty, "MenuBar_System")));
+
+    /// <summary>Top-level titles of the app's own menu bar found with UI Automation (slow: call off the UI thread).</summary>
+    public static List<AppMenuTitle> ReadUia(IntPtr hwnd)
+    {
+        var root = AutomationElement.FromHandle(hwnd);
+        var bar = root.FindFirst(TreeScope.Descendants, MenuBarCond);
+        if (bar == null)
+        {
+            // Chromium builds its accessibility tree on the first request: ask once more.
+            if (!Win.Class(hwnd).StartsWith("Chrome_WidgetWin", StringComparison.Ordinal)) return null;
+            Thread.Sleep(400);
+            bar = root.FindFirst(TreeScope.Descendants, MenuBarCond);
+            if (bar == null) return null;
+        }
+        var list = new List<AppMenuTitle>();
+        var items = bar.FindAll(TreeScope.Children, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.MenuItem));
+        foreach (AutomationElement it in items)
+        {
+            string name;
+            try { if (it.Current.IsOffscreen) continue; name = it.Current.Name; } catch { continue; }
+            var (title, _) = Clean(name);
+            if (string.IsNullOrWhiteSpace(title)) continue;
+            list.Add(new AppMenuTitle { Title = title, Hwnd = hwnd, Uia = it, Index = list.Count });
+        }
+        return list.Count > 0 ? list : null;
+    }
+
+    /// <summary>Opens the app's own menu for this title (expand, else invoke, else a click on it).</summary>
+    public static void OpenUia(AppMenuTitle t)
+    {
+        var el = t.Uia;
+        try
+        {
+            if (el.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out var p)) { ((ExpandCollapsePattern)p).Expand(); return; }
+            if (el.TryGetCurrentPattern(InvokePattern.Pattern, out var i)) { ((InvokePattern)i).Invoke(); return; }
+        }
+        catch (Exception ex) { Debug.WriteLine(ex); }
+        try
+        {
+            var r = el.Current.BoundingRectangle;
+            if (r.IsEmpty) return;
+            Native.GetCursorPos(out var back);
+            Native.SetCursorPos((int)(r.Left + r.Width / 2), (int)(r.Top + r.Height / 2));
+            mouse_event(0x2, 0, 0, 0, UIntPtr.Zero); // left down
+            mouse_event(0x4, 0, 0, 0, UIntPtr.Zero); // left up
+            Native.SetCursorPos(back.X, back.Y);
+        }
+        catch (Exception ex) { App.Log(ex); }
+    }
+}

@@ -94,7 +94,7 @@
         <Setter.Value>
           <ControlTemplate TargetType="ContextMenu">
             <Border Background="{DynamicResource MenuBg}" BorderBrush="{DynamicResource MenuBorder}"
-                    BorderThickness="1" CornerRadius="11" Padding="5">
+                    BorderThickness="1" CornerRadius="8" Padding="5">
               <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Cycle"/>
             </Border>
           </ControlTemplate>
@@ -118,9 +118,23 @@
                 <ContentPresenter Grid.Column="1" ContentSource="Header" RecognizesAccessKey="False" VerticalAlignment="Center"/>
                 <TextBlock x:Name="Gesture" Grid.Column="2" Text="{TemplateBinding InputGestureText}" Margin="30,0,0,0"
                            Opacity="0.5" VerticalAlignment="Center"/>
+                <TextBlock x:Name="Arrow" Grid.Column="2" Text="&#xE76C;" FontFamily="{StaticResource IconFont}" FontSize="10"
+                           Margin="30,0,-4,0" Opacity="0.75" VerticalAlignment="Center" Visibility="Collapsed"/>
+                <!-- submenus (app menus read from Win32 menu bars): same glass look, opens to the right -->
+                <Popup x:Name="PART_Popup" Placement="Right" HorizontalOffset="4" VerticalOffset="-6" AllowsTransparency="True"
+                       Focusable="False" PopupAnimation="None" IsOpen="{Binding IsSubmenuOpen, RelativeSource={RelativeSource TemplatedParent}}">
+                  <Border x:Name="SubmenuBorder" Background="{DynamicResource MenuBg}" BorderBrush="{DynamicResource MenuBorder}"
+                          BorderThickness="1" CornerRadius="8" Padding="5">
+                    <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Cycle"/>
+                  </Border>
+                </Popup>
               </Grid>
             </Border>
             <ControlTemplate.Triggers>
+              <Trigger Property="Role" Value="SubmenuHeader">
+                <Setter TargetName="Arrow" Property="Visibility" Value="Visible"/>
+                <Setter TargetName="Gesture" Property="Visibility" Value="Collapsed"/>
+              </Trigger>
               <Trigger Property="IsChecked" Value="True">
                 <Setter TargetName="Check" Property="Visibility" Value="Visible"/>
               </Trigger>

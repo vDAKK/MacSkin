@@ -30,6 +30,39 @@ internal static class Glass
         Win.SetBlur(h, true, tint);
     }
 
+    /// <summary>
+    /// Menus: blur behind + Windows 11's own rounded corners (anti-aliased, clipped by DWM itself).
+    /// A window region could go stale when the popup is re-placed or resized after opening,
+    /// leaving square, un-clipped corners around the menu; DWM rounding cannot.
+    /// </summary>
+    public static void ApplyMenu(IntPtr h)
+    {
+        if (h == IntPtr.Zero) return;
+        Native.SetWindowRgn(h, IntPtr.Zero, false);
+        int round = 2;                                   // DWMWCP_ROUND (8 px, matches the menu template)
+        Native.DwmSetWindowAttribute(h, 33, ref round, 4);
+        int noBorder = unchecked((int)0xFFFFFFFE);       // DWMWA_COLOR_NONE: the template draws its own hairline
+        Native.DwmSetWindowAttribute(h, 34, ref noBorder, 4);
+        Win.SetBlur(h, true, Theme.MenuTint);
+    }
+
+    /// <summary>Submenus of app menus get the same glass as their parent menu.</summary>
+    public static void OnSubmenuOpened(object sender, RoutedEventArgs e)
+    {
+        if (sender is not MenuItem mi || e.OriginalSource != mi || mi.Template?.FindName("PART_Popup", mi) is not Popup popup) return;
+        void Go()
+        {
+            if (popup.Child != null && PresentationSource.FromVisual(popup.Child) is HwndSource src) ApplyMenu(src.Handle);
+            if (popup.Child != null) popup.Child.Opacity = 1;
+        }
+        if (popup.Child != null && PresentationSource.FromVisual(popup.Child) is HwndSource) Go();
+        else
+        {
+            if (popup.Child != null) popup.Child.Opacity = 0;
+            mi.Dispatcher.BeginInvoke(Go, DispatcherPriority.Render);
+        }
+    }
+
     static IntPtr menuHost, returnTo;
     static int openMenus;
     public static bool Switching;
@@ -76,14 +109,14 @@ internal static class Glass
         // macOS menus appear instantly (no fade), already frosted: apply the glass before the first visible frame.
         if (PresentationSource.FromVisual(cm) is HwndSource now)
         {
-            Apply(now.Handle, 11, Theme.MenuTint);
+            ApplyMenu(now.Handle);
             cm.Opacity = 1;
         }
         else
         {
             cm.Dispatcher.BeginInvoke(() =>
             {
-                if (PresentationSource.FromVisual(cm) is HwndSource src) Apply(src.Handle, 11, Theme.MenuTint);
+                if (PresentationSource.FromVisual(cm) is HwndSource src) ApplyMenu(src.Handle);
                 cm.Opacity = 1;
             }, DispatcherPriority.Render);
         }

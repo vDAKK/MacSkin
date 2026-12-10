@@ -17,7 +17,7 @@ Barre des menus · Dock avec loupe · Apps · Centre de contrôle · menus en ve
 
 ---
 
-MacSkin est une app Windows native (C# / WPF) qui remplace la barre des tâches et donne à tout le bureau l'allure de macOS : une barre des menus en haut, un Dock en bas, une vue **Apps** plein écran, un **Centre de contrôle**, des menus translucides et les animations qui vont avec. Tout est **réversible** en un clic, et chaque fonctionnalité se désactive individuellement.
+MacSkin est une app Windows native (C# / WPF) qui remplace la barre des tâches et donne à tout le bureau l'allure de macOS : une barre des menus en haut, un Dock en bas, une vue **Apps** flottante, un **Centre de contrôle**, des menus translucides et les animations qui vont avec. Tout est **réversible** en un clic, et chaque fonctionnalité se désactive individuellement.
 
 <p align="center"><img src="docs/desktop.jpg" width="900" alt="Bureau Windows 11 avec MacSkin : barre des menus et Dock"></p>
 <p align="center"><sub>Windows 11 avec MacSkin — barre des menus transparente, Dock en verre dépoli, fond d'écran généré par MacSkin.</sub></p>
@@ -33,7 +33,7 @@ MacSkin est une app Windows native (C# / WPF) qui remplace la barre des tâches 
     <td align="center" width="50%"><img src="docs/control-center.png" width="300" alt="Centre de contrôle"><br><sub><b>Centre de contrôle</b> — Wi-Fi, Bluetooth, mode sombre, son, lecture en cours</sub></td>
   </tr>
   <tr>
-    <td colspan="2" align="center"><img src="docs/apps.jpg" alt="Vue Apps"><br><sub><b>Apps</b> — toutes les apps sur le fond d'écran flouté, défilement inertiel, recherche instantanée</sub></td>
+    <td colspan="2" align="center"><img src="docs/apps.jpg" alt="Vue Apps"><br><sub><b>Apps</b> — toutes les apps, défilement inertiel, recherche instantanée</sub></td>
   </tr>
   <tr>
     <td colspan="2" align="center"><img src="docs/settings.png" width="640" alt="Réglages de MacSkin"><br><sub><b>Réglages</b> — chaque fonctionnalité s'active ou se désactive à chaud</sub></td>
@@ -44,7 +44,10 @@ MacSkin est une app Windows native (C# / WPF) qui remplace la barre des tâches 
 
 ### Barre des menus
 - Transparente comme dans macOS 26 (ou en verre dépoli), police **Inter** (ou SF Pro si tu l'as installée).
-- Nom de l'app au premier plan en gras, menus **Fichier / Édition / Présentation / Fenêtre / Aide** qui envoient les vrais raccourcis à l'app active.
+- Nom de l'app au premier plan en gras, suivi des **vrais menus de l'app** :
+  - apps Win32 classiques (7-Zip, Notepad++, Paint.NET…) : menus complets en verre dépoli, sous-menus, raccourcis, éléments cochés / grisés ;
+  - Bloc-notes, apps WinUI / Qt / WPF, VS Code et Cursor : titres lus via UI Automation, un clic ouvre le menu de l'app ;
+  - sinon, menus génériques **Fichier / Édition / Présentation / Fenêtre / Aide** qui envoient les raccourcis standard.
 - Comportement macOS : premier clic pour ouvrir, puis **survol pour passer d'un menu à l'autre**, ouverture instantanée.
 - **Tray** intégré : les icônes de notification de toutes les apps, à droite (clic gauche / droit / survol transmis à l'app).
 - Menus déroulants animés pour le **Wi-Fi** (liste des réseaux), le **son** et la **batterie** (sur les PC portables).
@@ -59,7 +62,7 @@ MacSkin est une app Windows native (C# / WPF) qui remplace la barre des tâches 
 - Masquage automatique, taille, agrandissement réglables.
 
 ### Apps (successeur du Launchpad)
-- Plein écran sur ton fond d'écran flouté, toutes tes apps par ordre alphabétique.
+- Fenêtre flottante centrée en verre dépoli (le bureau reste visible autour), toutes tes apps par ordre alphabétique.
 - Défilement vertical **inertiel**, vue **grille** ou **liste** (classée par lettre), recherche instantanée.
 - Fenêtre pré-rendue en arrière-plan : ouverture en **~20 ms**.
 
@@ -108,6 +111,10 @@ dotnet publish -c Release -o publish
 
 Les réglages (style **Réglages Système**) permettent d'activer / désactiver chaque élément à chaud : barre des menus, tray, Dock, masquage de la barre des tâches, bordures, réduction animée, menu du bureau, style des icônes, mode clair / sombre…
 
+### Mises à jour
+MacSkin vérifie les releases GitHub au démarrage puis toutes les 6 heures, télécharge le nouveau `MacSkin.exe` (vérifié par SHA-256), le remplace et redémarre. Désactivable dans Réglages → À propos, avec un bouton *Rechercher les mises à jour…*.
+Publier une version : `git tag v1.3.0 && git push origin v1.3.0` — le workflow GitHub Actions compile et crée la release.
+
 ### En cas de souci
 `scripts\Restaurer Windows.cmd` (copié aussi dans le dossier d'installation) remet la barre des tâches, l'animation de réduction de Windows et ton fond d'écran d'origine.
 Réglages et journal : `%APPDATA%\MacSkin\`.
@@ -125,6 +132,8 @@ Ce que Windows ne permet pas de modifier depuis une app externe :
 | Fichier | Rôle |
 |---|---|
 | `MenuBarWindow.*` | Barre des menus, suivi de l'app active, menus, tray |
+| `AppMenus.cs` | Lecture des menus de l'app active (menus Win32, UI Automation) |
+| `Updater.cs` | Mises à jour automatiques depuis les releases GitHub |
 | `Dock.cs` | Dock : rendu, loupe, rebonds, épinglage, glisser-déposer |
 | `Launchpad.cs` | Vue *Apps* (pré-rendue, défilement inertiel, recherche) |
 | `Panels.cs` | Centre de contrôle et menus Wi-Fi / Son / Batterie, verre des menus |

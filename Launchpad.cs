@@ -19,9 +19,9 @@ namespace MacSkin;
 internal sealed record LaunchApp(string Name, string Id);
 
 /// <summary>
-/// "Apps" (macOS 26, successor of Launchpad): the screen dissolves into the blurred wallpaper,
+/// "Apps" (macOS 26, successor of Launchpad): a floating frosted-glass window centred on the screen,
 /// every app in one alphabetical grid with smooth inertial vertical scrolling, grid/list toggle,
-/// instant search. Opaque window so every frame is GPU-composited.
+/// instant search. Opaque window (glass = the blurred wallpaper behind it) so every frame is GPU-composited.
 /// </summary>
 internal sealed class Launchpad : Window
 {
@@ -29,12 +29,13 @@ internal sealed class Launchpad : Window
     static List<LaunchApp> cache;
     static ImageSource blurredWallpaper;
     static string blurredFor;
-    const int Cols = 8;
+    const int Cols = 7;
 
     readonly Grid root = new() { Background = Brushes.Black };
     readonly Image shot = new() { Stretch = Stretch.Fill };
-    readonly Image backdrop = new() { Stretch = Stretch.UniformToFill, Opacity = 0 };
-    readonly Rectangle dim = new() { Fill = new SolidColorBrush(Color.FromArgb(0x40, 0, 0, 0)), Opacity = 0 };
+    readonly Canvas backdropHost = new() { ClipToBounds = true, IsHitTestVisible = false, Opacity = 0 };
+    readonly Image backdrop = new() { Stretch = Stretch.UniformToFill };
+    readonly Rectangle dim = new() { Fill = new SolidColorBrush(Color.FromArgb(0x59, 0x14, 0x14, 0x16)), Opacity = 0, IsHitTestVisible = false };
     readonly Grid content = new() { Opacity = 0 };
     readonly ScaleTransform zoom = new(0.94, 0.94);
     readonly Canvas viewport = new() { ClipToBounds = true, Background = Brushes.Transparent };
@@ -318,21 +319,20 @@ internal sealed class Launchpad : Window
         Foreground = Brushes.White;
         TextOptions.SetTextFormattingMode(this, TextFormattingMode.Ideal);
 
-        var mon = Screen.Primary;
+        var card = CardRect();
         double s = Screen.Scale;
-        // 1 px short of full height so the shell doesn't treat it as a full-screen app (which hides the Dock)
-        Left = mon.Left / s; Top = mon.Top / s; Width = mon.Width / s; Height = (mon.Height - 1) / s;
+        Left = card.Left / s; Top = card.Top / s; Width = card.Width / s; Height = card.Height / s;
 
-
+        backdropHost.Children.Add(backdrop);
         root.Children.Add(shot);
-        root.Children.Add(backdrop);
+        root.Children.Add(backdropHost);
         root.Children.Add(dim);
         root.Children.Add(content);
         Content = root;
 
-        content.RowDefinitions.Add(new RowDefinition { Height = new GridLength(110) });
+        content.RowDefinitions.Add(new RowDefinition { Height = new GridLength(64) });
         content.RowDefinitions.Add(new RowDefinition());
-        content.RowDefinitions.Add(new RowDefinition { Height = new GridLength(96) }); // Dock area
+        content.RowDefinitions.Add(new RowDefinition { Height = new GridLength(10) });
         content.RenderTransform = zoom;
 
         BuildTopBar();
@@ -349,23 +349,43 @@ internal sealed class Launchpad : Window
             var h = Win.Handle(this);
             long ex = Native.GetWindowLongPtr(h, Native.GWL_EXSTYLE).ToInt64() | Native.WS_EX_TOOLWINDOW;
             Native.SetWindowLongPtr(h, Native.GWL_EXSTYLE, new IntPtr(ex));
-            Win.NoRoundCorners(h);
+            int round = 2; // DWMWCP_ROUND: anti-aliased corners + the system shadow, like a macOS window
+            Native.DwmSetWindowAttribute(h, 33, ref round, 4);
         };
         Loaded += (_, _) => EnsureBuilt();
         Deactivated += (_, _) => { if (isOpen) CloseAnimated(null); };
         PreviewKeyDown += OnKey;
         PreviewMouseWheel += (_, e) => { ScrollBy(-e.Delta * 1.1); e.Handled = true; };
-        viewport.MouseLeftButtonUp += (_, e) => { if (e.OriginalSource == viewport) CloseAnimated(null); };
-        root.MouseLeftButtonUp += (_, e) => { if (e.OriginalSource == dim || e.OriginalSource == backdrop) CloseAnimated(null); };
+    }
 
+    /// <summary>Floating window rectangle (device px): centred in the space between the menu bar and the Dock.</summary>
+    static RECT CardRect()
+    {
+        var mon = Screen.Primary;
+        double s = Screen.Scale;
+        int top = mon.Top + (int)Math.Round(28 * s), bottom = mon.Bottom - (int)Math.Round(((App.Cfg?.IconSize ?? 50) + 30) * s);
+        int w = (int)Math.Round(Math.Min(mon.Width * 0.62, 1000 * s));
+        int h = (int)Math.Round(Math.Min((bottom - top) * 0.86, 700 * s));
+        int x = mon.Left + (mon.Width - w) / 2, y = top + (bottom - top - h) / 2;
+        return new RECT { Left = x, Top = y, Right = x + w, Bottom = y + h };
+    }
+
+    /// <summary>Lays the screen-sized blurred wallpaper under the window so it reads as glass.</summary>
+    void PlaceBackdrop(RECT card)
+    {
+        var mon = Screen.Primary;
+        double s = Screen.Scale;
+        backdrop.Width = mon.Width / s; backdrop.Height = mon.Height / s;
+        Canvas.SetLeft(backdrop, (mon.Left - card.Left) / s);
+        Canvas.SetTop(backdrop, (mon.Top - card.Top) / s);
     }
 
     // ---------------- top bar: search + grid/list ----------------
 
     void BuildTopBar()
     {
-        var bar = new Grid { VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 0, 18) };
-        var box = new Grid { Width = 420, Height = 36, HorizontalAlignment = HorizontalAlignment.Center };
+        var bar = new Grid { VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 0, 6) };
+        var box = new Grid { Width = 380, Height = 34, HorizontalAlignment = HorizontalAlignment.Center };
         box.Children.Add(new Border
         {
             CornerRadius = new CornerRadius(18),
@@ -399,7 +419,7 @@ internal sealed class Launchpad : Window
         var seg = new Border
         {
             CornerRadius = new CornerRadius(18), Padding = new Thickness(3), HorizontalAlignment = HorizontalAlignment.Center,
-            Margin = new Thickness(420 + 2 * 14 + 80, 0, 0, 0),
+            Margin = new Thickness(380 + 2 * 14 + 80, 0, 0, 0),
             Background = new SolidColorBrush(Color.FromArgb(0x2E, 255, 255, 255)),
             BorderBrush = new SolidColorBrush(Color.FromArgb(0x30, 255, 255, 255)), BorderThickness = new Thickness(1),
         };
@@ -436,10 +456,10 @@ internal sealed class Launchpad : Window
         double from = open ? 0 : 1, to = open ? 1 : 0;
         var fade = new DoubleAnimation(from, to, dur) { EasingFunction = ease };
         if (done != null) fade.Completed += (_, _) => done();
-        backdrop.BeginAnimation(OpacityProperty, fade);
+        backdropHost.BeginAnimation(OpacityProperty, fade);
         dim.BeginAnimation(OpacityProperty, new DoubleAnimation(from, to, dur) { EasingFunction = ease });
         content.BeginAnimation(OpacityProperty, new DoubleAnimation(from, to, TimeSpan.FromMilliseconds(open ? 260 : 170)) { EasingFunction = ease });
-        double zFrom = open ? 0.94 : 1, zTo = open ? 1 : 0.96;
+        double zFrom = open ? 0.96 : 1, zTo = open ? 1 : 0.97;
         var z = new DoubleAnimation(zFrom, zTo, TimeSpan.FromMilliseconds(open ? 460 : 220))
         { EasingFunction = open ? new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = 0.18 } : ease };
         zoom.BeginAnimation(ScaleTransform.ScaleXProperty, z);
@@ -557,21 +577,22 @@ internal sealed class Launchpad : Window
 
     void Open()
     {
-        var mon = Screen.Primary;
-        double sc = Screen.Scale;
-        try { shot.Source = Snapshot(new RECT { Left = mon.Left, Top = mon.Top, Right = mon.Right, Bottom = mon.Bottom - 1 }); } catch (Exception ex) { App.Log(ex); }
+        var card = CardRect();
+        // the window opens showing exactly what was under it, then the glass fades in over that copy
+        try { shot.Source = Snapshot(card); } catch (Exception ex) { App.Log(ex); }
         if (blurredWallpaper == null) try { PrepareBackdrop(); } catch (Exception ex) { App.Log(ex); }
         backdrop.Source = blurredWallpaper;
+        PlaceBackdrop(card);
         if (IsLoaded) EnsureBuilt();
         if (search.Text.Length > 0) search.Text = "";
         offset = target = 0; scrollY.Y = 0;
-        content.Opacity = 0; backdrop.Opacity = 0; dim.Opacity = 0;
+        content.Opacity = 0; backdropHost.Opacity = 0; dim.Opacity = 0;
         isOpen = true;
         closing = false;
         if (!IsVisible) { Left = -32000; Top = -32000; ShowActivated = false; Show(); }
         var h = Win.Handle(this);
-        Native.SetWindowPos(h, new IntPtr(-1), mon.Left, mon.Top, mon.Width, mon.Height - 1, 0x10 | 0x40); // topmost, on screen
-        zoom.CenterX = ActualWidth / 2; zoom.CenterY = ActualHeight * 0.4;
+        Native.SetWindowPos(h, new IntPtr(-1), card.Left, card.Top, card.Width, card.Height, 0x10 | 0x40); // topmost, on screen
+        zoom.CenterX = card.Width / Screen.Scale / 2; zoom.CenterY = card.Height / Screen.Scale / 2;
         // start the animation on the first frame actually presented, so it never begins "late" with a jump
         EventHandler first = null;
         first = (_, _) =>
@@ -592,14 +613,14 @@ internal sealed class Launchpad : Window
         body.Children.Clear();
         double w = viewport.ActualWidth;
         if (w <= 0) return;
-        double side = Math.Max(60, (w - 1180) / 2);
+        double side = 22;
         body.Width = w;
         var mode = IconMode;
         if (!listView)
         {
             double cellW = (w - 2 * side) / Cols;
-            double icon = Math.Round(Math.Min(84, cellW * 0.56));
-            var g = new UniformGrid { Columns = Cols, Margin = new Thickness(side, 28, side, 40) };
+            double icon = Math.Round(Math.Min(72, cellW * 0.56));
+            var g = new UniformGrid { Columns = Cols, Margin = new Thickness(side, 10, side, 24) };
             gridTiles.Clear();
             foreach (var app in cache) { var t = Tile(app, icon, cellW, mode); gridTiles[app] = t; g.Children.Add(t); }
             body.Children.Add(g);
