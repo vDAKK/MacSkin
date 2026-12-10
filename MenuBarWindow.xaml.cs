@@ -440,9 +440,26 @@ public partial class MenuBarWindow : Window
         if (ClosingClick(btn) || btn.Tag is not AppMenuTitle t) return;
         if (t.Uia != null || t.Hidden)
         {
-            // toolkits without a Win32 menu: open the app's own menu (it keeps focus, so no glass host here)
             MacPanel.Current?.CloseAnimated();
-            Task.Run(() => AppMenus.OpenUia(t));
+            if (openMenu != null) { var m = openMenu; openMenu = null; m.IsOpen = false; }
+            var key = (t.Hwnd, t.Title);
+            if (uiaMenuCache.TryGetValue(key, out var c) && (DateTime.Now - c.At).TotalMinutes < 10) { ShowUiaMenu(btn, t, c.Items); return; }
+            // read the app's menu once (it shows for an instant), then show it as a glass menu under the title
+            int token = ++uiaMenuToken;
+            btn.SetResourceReference(BackgroundProperty, "BarPressed");
+            Task.Run(() =>
+            {
+                List<AppMenuEntry> read = null;
+                try { read = AppMenus.ReadUiaMenu(t); } catch (Exception ex) { App.Log(ex); }
+                Dispatcher.BeginInvoke(() =>
+                {
+                    btn.ClearValue(BackgroundProperty);
+                    if (token != uiaMenuToken) return;
+                    if (read is not { Count: > 0 }) { Task.Run(() => AppMenus.OpenUia(t)); return; } // fallback: the app's own menu
+                    uiaMenuCache[key] = (DateTime.Now, read);
+                    ShowUiaMenu(btn, t, read);
+                });
+            });
             return;
         }
         List<AppMenuEntry> items;
@@ -451,6 +468,24 @@ public partial class MenuBarWindow : Window
         if (items.Count == 0) return;
         var cm = NewMenu(btn);
         FillMenu(cm.Items, items, t.Hwnd);
+        Glass.PrepareMenuHost(this);
+        cm.IsOpen = true;
+    }
+
+    readonly Dictionary<(IntPtr, string), (DateTime At, List<AppMenuEntry> Items)> uiaMenuCache = new();
+    int uiaMenuToken;
+
+    void ShowUiaMenu(Button btn, AppMenuTitle t, List<AppMenuEntry> items)
+    {
+        var cm = NewMenu(btn);
+        foreach (var it in items)
+        {
+            if (it.Separator) { cm.Items.Add(new Separator()); continue; }
+            var mi = new MenuItem { Header = it.Text, InputGestureText = it.Submenu ? "›" : it.Gesture ?? "", IsEnabled = it.Enabled };
+            string label = it.Text;
+            mi.Click += (_, _) => Task.Run(() => AppMenus.RunUia(t, label));
+            cm.Items.Add(mi);
+        }
         Glass.PrepareMenuHost(this);
         cm.IsOpen = true;
     }

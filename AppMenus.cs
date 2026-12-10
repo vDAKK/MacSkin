@@ -21,7 +21,7 @@ internal sealed class AppMenuEntry
 {
     public string Text, Gesture;
     public uint Id;
-    public bool Separator, Enabled, Checked;
+    public bool Separator, Enabled, Checked, Submenu;
     public List<AppMenuEntry> Children; // non-null for submenus
 }
 
@@ -203,38 +203,130 @@ internal static class AppMenus
     /// "window.menuBarVisibility": "toggle"), Alt brings it back first, then the title is found by name.
     /// Runs off the UI thread.
     /// </summary>
-    public static void OpenUia(AppMenuTitle t)
+    public static void OpenUia(AppMenuTitle t) => Expand(t, out _);
+
+    /// <summary>Opens the title's menu in the app; <paramref name="usedAlt"/> tells whether its bar had to be shown with Alt.</summary>
+    static bool Expand(AppMenuTitle t, out bool usedAlt)
     {
+        usedAlt = false;
         var el = t.Uia;
         if (!Usable(el))
         {
-            Native.SetForegroundWindow(t.Hwnd);
-            Thread.Sleep(60);
-            Keys.Chord(Keys.Alt);
             el = null;
-            for (int i = 0; i < 8 && el == null; i++)
+            // the window's elements can be recreated: look the title up again before resorting to Alt
+            try { el = ReadUia(t.Hwnd, retry: false)?.FirstOrDefault(m => m.Title == t.Title)?.Uia; } catch { }
+            if (!Usable(el))
             {
-                Thread.Sleep(80);
-                try { el = ReadUia(t.Hwnd, retry: false)?.FirstOrDefault(m => m.Title == t.Title)?.Uia; } catch { }
+                Native.SetForegroundWindow(t.Hwnd);
+                Thread.Sleep(60);
+                Keys.Chord(Keys.Alt);
+                usedAlt = true;
+                el = null;
+                for (int i = 0; i < 8 && el == null; i++)
+                {
+                    Thread.Sleep(80);
+                    try { el = ReadUia(t.Hwnd, retry: false)?.FirstOrDefault(m => m.Title == t.Title)?.Uia; } catch { }
+                }
+                if (el == null) return false;
             }
-            if (el == null) return;
+            t.Uia = el;
         }
         try
         {
-            if (el.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out var p)) { ((ExpandCollapsePattern)p).Expand(); return; }
-            if (el.TryGetCurrentPattern(InvokePattern.Pattern, out var i)) { ((InvokePattern)i).Invoke(); return; }
+            if (el.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out var p)) { ((ExpandCollapsePattern)p).Expand(); return true; }
+            if (el.TryGetCurrentPattern(InvokePattern.Pattern, out var i)) { ((InvokePattern)i).Invoke(); return true; }
         }
         catch (Exception ex) { Debug.WriteLine(ex); }
         try
         {
             var r = el.Current.BoundingRectangle;
-            if (r.IsEmpty) return;
+            if (r.IsEmpty) return false;
             Native.GetCursorPos(out var back);
             Native.SetCursorPos((int)(r.Left + r.Width / 2), (int)(r.Top + r.Height / 2));
             mouse_event(0x2, 0, 0, 0, UIntPtr.Zero); // left down
             mouse_event(0x4, 0, 0, 0, UIntPtr.Zero); // left up
             Native.SetCursorPos(back.X, back.Y);
+            return true;
         }
-        catch (Exception ex) { App.Log(ex); }
+        catch (Exception ex) { App.Log(ex); return false; }
+    }
+
+    static AutomationElement WaitForMenu(IntPtr hwnd)
+    {
+        var root = AutomationElement.FromHandle(hwnd);
+        var cond = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Menu);
+        for (int i = 0; i < 12; i++)
+        {
+            var m = root.FindFirst(TreeScope.Descendants, cond);
+            if (m != null) return m;
+            Thread.Sleep(50);
+        }
+        return null;
+    }
+
+    static void CloseMenu(AppMenuTitle t, bool usedAlt)
+    {
+        try
+        {
+            if (t.Uia != null && t.Uia.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out var p)) ((ExpandCollapsePattern)p).Collapse();
+        }
+        catch { }
+        if (usedAlt) { Thread.Sleep(30); Keys.Chord(0x1B); Keys.Chord(0x1B); } // Esc: leave the menu bar so the app hides it again
+    }
+
+    /// <summary>
+    /// Contents of a UI Automation menu (VS Code, Cursor…): the app's menu is opened for an instant,
+    /// read (label, shortcut, enabled, separators, submenus) and closed again. Runs off the UI thread.
+    /// </summary>
+    public static List<AppMenuEntry> ReadUiaMenu(AppMenuTitle t)
+    {
+        if (!Expand(t, out bool alt)) return null;
+        try
+        {
+            var menu = WaitForMenu(t.Hwnd);
+            if (menu == null) return null;
+            var list = new List<AppMenuEntry>();
+            foreach (AutomationElement c in menu.FindAll(TreeScope.Children, Condition.TrueCondition))
+            {
+                var info = c.Current;
+                if (info.ControlType == ControlType.MenuItem)
+                {
+                    // Name is "Label Shortcut"; the label alone is the name of its first child
+                    string full = info.Name ?? "", label = full;
+                    try { if (TreeWalker.ControlViewWalker.GetFirstChild(c) is { } lbl && !string.IsNullOrEmpty(lbl.Current.Name)) label = lbl.Current.Name; } catch { }
+                    string gesture = full.StartsWith(label, StringComparison.Ordinal) ? full[label.Length..].Trim() : "";
+                    var (text, _) = Clean(label);
+                    bool sub = c.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out _);
+                    list.Add(new AppMenuEntry { Text = text, Gesture = sub ? "" : gesture, Enabled = info.IsEnabled, Submenu = sub });
+                }
+                else if (string.IsNullOrEmpty(info.Name) && list.Count > 0 && !list[^1].Separator)
+                    list.Add(new AppMenuEntry { Separator = true });
+            }
+            if (list.Count > 0 && list[^1].Separator) list.RemoveAt(list.Count - 1);
+            return list;
+        }
+        finally { CloseMenu(t, alt); }
+    }
+
+    /// <summary>Runs an item of a UI Automation menu: opens the app's menu and invokes the item by label.</summary>
+    public static void RunUia(AppMenuTitle t, string label)
+    {
+        if (!Expand(t, out bool alt)) return;
+        var menu = WaitForMenu(t.Hwnd);
+        if (menu == null) { CloseMenu(t, alt); return; }
+        foreach (AutomationElement c in menu.FindAll(TreeScope.Children, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.MenuItem)))
+        {
+            string name;
+            try { name = TreeWalker.ControlViewWalker.GetFirstChild(c)?.Current.Name ?? c.Current.Name; } catch { continue; }
+            if (Clean(name).Item1 != label) continue;
+            try
+            {
+                if (c.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out var ex)) { ((ExpandCollapsePattern)ex).Expand(); return; } // submenu: shown in the app
+                if (c.TryGetCurrentPattern(InvokePattern.Pattern, out var inv)) { ((InvokePattern)inv).Invoke(); return; }
+            }
+            catch (Exception e) { App.Log(e); }
+            return;
+        }
+        CloseMenu(t, alt);
     }
 }
