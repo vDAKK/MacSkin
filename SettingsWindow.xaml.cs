@@ -184,6 +184,8 @@ public partial class SettingsWindow : Window
             "Désactivé : barre en verre dépoli.");
         Switch("Icônes de notification (tray)", cfg.TrayEnabled, App.SetTray,
             "Les icônes des apps en arrière-plan, à droite de la barre.");
+        Switch("Menus du tray en verre", cfg.TrayGlassMenus, v => { cfg.TrayGlassMenus = v; Save(); if (v) TrayMenus.Start(); else TrayMenus.Stop(); },
+            "Les menus des icônes de notification prennent le style macOS. Une app dont le menu ne peut pas être repris garde son menu Windows.");
         Switch("Spotlight avec Alt+Espace", cfg.SpotlightHotkey, v =>
             {
                 cfg.SpotlightHotkey = v; Save();

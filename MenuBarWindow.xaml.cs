@@ -554,6 +554,7 @@ public partial class MenuBarWindow : Window
     {
         MacPanel.Current?.CloseAnimated();
         ((Border)s).SetResourceReference(Border.BackgroundProperty, "BarPressed");
+        TrayMenus.Arm(IconOf(s), (Border)s, e.ChangedButton);
         IconOf(s)?.IconMouseDown(e.ChangedButton, Tray.MouseParam, Tray.DoubleClickTime);
         e.Handled = true;
     }

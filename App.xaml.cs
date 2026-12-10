@@ -56,6 +56,7 @@ public partial class App : Application
         };
 
         if (Cfg.TrayEnabled) Tray.Start();
+        if (Cfg.TrayGlassMenus) TrayMenus.Start();
         Bar = new MenuBarWindow();
         Bar.Show();
         Bar.AttachTray();

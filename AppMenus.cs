@@ -22,6 +22,7 @@ internal sealed class AppMenuEntry
     public string Text, Gesture;
     public uint Id;
     public bool Separator, Enabled, Checked, Submenu;
+    public int Pos;                     // position in its native menu (to select it there)
     public List<AppMenuEntry> Children; // non-null for submenus
 }
 
@@ -94,10 +95,10 @@ internal static class AppMenus
                 continue;
             }
             var (label, gesture) = Clean(text);
-            if (string.IsNullOrWhiteSpace(label)) continue; // owner-drawn / bitmap items: nothing to show
+            if (string.IsNullOrWhiteSpace(label)) { Unreadable++; continue; } // owner-drawn / bitmap items: nothing to show
             var e = new AppMenuEntry
             {
-                Text = label, Gesture = gesture, Id = mii.wID,
+                Text = label, Gesture = gesture, Id = mii.wID, Pos = i,
                 Enabled = (mii.fState & MFS_DISABLED) == 0,
                 Checked = (mii.fState & MFS_CHECKED) != 0,
             };
@@ -107,6 +108,9 @@ internal static class AppMenus
         if (list.Count > 0 && list[^1].Separator) list.RemoveAt(list.Count - 1);
         return list;
     }
+
+    /// <summary>Items skipped by <see cref="ReadPopup"/> because they have no text (owner-drawn); reset by the caller.</summary>
+    [ThreadStatic] public static int Unreadable;
 
     public static void Run(IntPtr hwnd, uint id) => Native.PostMessage(hwnd, WM_COMMAND, new IntPtr(id & 0xFFFF), IntPtr.Zero);
 
