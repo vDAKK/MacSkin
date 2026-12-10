@@ -178,14 +178,10 @@ internal static class Win
     public static void Close(IntPtr h) => Native.PostMessage(h, 0x0010, IntPtr.Zero, IntPtr.Zero);
     public static void Minimize(IntPtr h) => Native.ShowWindow(h, 6);
 
+    /// <summary>Opens a file, app, folder or URI like a double-click (launched by Explorer, see <see cref="ShellLaunch"/>).</summary>
     public static void Run(string file, string args = null)
     {
-        try
-        {
-            var psi = new ProcessStartInfo(file) { UseShellExecute = true };
-            if (!string.IsNullOrEmpty(args)) psi.Arguments = args;
-            Process.Start(psi);
-        }
+        try { ShellLaunch.Run(file, args); }
         catch (Exception ex) { App.Log(ex); }
     }
 }

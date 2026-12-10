@@ -148,7 +148,7 @@ internal static class Updater
         catch { File.Move(old, exePath); throw; }
 
         App.Log($"updated to {rel.Tag}, restarting");
-        Process.Start(new ProcessStartInfo(exePath, $"{AfterUpdateArg} {Environment.ProcessId}") { UseShellExecute = false, WorkingDirectory = dir });
+        ShellLaunch.Run(exePath, $"{AfterUpdateArg} {Environment.ProcessId}"); // via Explorer: a clean environment
         App.Quit();
     }
 }

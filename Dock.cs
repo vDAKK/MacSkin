@@ -168,22 +168,13 @@ internal sealed class Dock
         if (dockMonitor == IntPtr.Zero || d.Bounds.Width <= 0) { d = Screen.PrimaryDisplay; dockMonitor = d.Handle; }
         scale = d.Scale;
         mon = d.Bounds;
-        W = mon.Width / scale;
         Base = Math.Clamp(cfg.IconSize, 24, 128);
         Max = cfg.Magnify ? Math.Clamp(cfg.MaxIconSize, Base, 160) : Base;
         PillH = Base + PillPad + DotArea;
         H = Max + DotArea + BottomMargin + 52;
         hiddenDistance = PillH + BottomMargin + 8;
-
-        int fgPx = (int)Math.Ceiling(H * scale);
-        Win.Move(fgH, mon.Left, mon.Bottom - fgPx, mon.Width, fgPx);
-        int bgPx = (int)Math.Ceiling(PillH * scale);
-        int bgTop = mon.Bottom - (int)Math.Round(BottomMargin * scale) - bgPx;
-        Win.Move(bgH, mon.Left, bgTop, mon.Width, bgPx);
-        // the wallpaper image covers the whole screen; shift it so the pill shows the part right behind it
-        glass.Width = W; glass.Height = mon.Height / scale;
-        Canvas.SetLeft(glass, 0);
-        Canvas.SetTop(glass, -(bgTop - mon.Top) / scale);
+        placedWidth = 0;
+        PlaceWindows();
         glass.Clip = glassClip;
 
         double r = Math.Min(PillH / 2, 18);
@@ -198,6 +189,43 @@ internal sealed class Dock
 
         ApplyBlur();
         RestyleIcons();
+        lastRegion = "";
+        Kick();
+    }
+
+    double placedWidth;
+
+    /// <summary>Width the Dock needs (DIP): every slot, the magnification bulge, room for edge labels.</summary>
+    double NeededWidth()
+    {
+        int apps = items.Count(i => i.Kind != DockKind.Separator && i.TargetPresence > 0);
+        int seps = items.Count(i => i.Kind == DockKind.Separator && i.TargetPresence > 0);
+        double w = apps * (Base + Gap) + seps * SepW + PillPad * 2 + (Max - Base) * 3 + 160;
+        return Math.Min(w, mon.Width / scale);
+    }
+
+    /// <summary>
+    /// The Dock's windows are only as wide as the Dock (centred), not the whole screen:
+    /// much less transparent, always-on-top surface for DWM to compose and to sit over other apps.
+    /// </summary>
+    void PlaceWindows()
+    {
+        double need = NeededWidth();
+        // resize only when it really changes (a slot), not for every presence step
+        if (placedWidth > 0 && need <= placedWidth && need > placedWidth - (Base + Gap) * 1.5) return;
+        placedWidth = need;
+        W = need;
+        int wPx = (int)Math.Ceiling(W * scale);
+        int left = mon.Left + (mon.Width - wPx) / 2;
+        int fgPx = (int)Math.Ceiling(H * scale);
+        Win.Move(fgH, left, mon.Bottom - fgPx, wPx, fgPx);
+        int bgPx = (int)Math.Ceiling(PillH * scale);
+        int bgTop = mon.Bottom - (int)Math.Round(BottomMargin * scale) - bgPx;
+        Win.Move(bgH, left, bgTop, wPx, bgPx);
+        // the wallpaper image covers the whole screen; shift it so the pill shows the part right behind it
+        glass.Width = mon.Width / scale; glass.Height = mon.Height / scale;
+        Canvas.SetLeft(glass, -(left - mon.Left) / scale);
+        Canvas.SetTop(glass, -(bgTop - mon.Top) / scale);
         lastRegion = "";
         Kick();
     }
@@ -426,7 +454,7 @@ internal sealed class Dock
         bool changed = !items.SequenceEqual(next);
         items.Clear();
         items.AddRange(next);
-        if (changed) Kick();
+        if (changed) { PlaceWindows(); Kick(); }
     }
 
     static string StoreName(AppWindow w)
@@ -953,7 +981,7 @@ internal sealed class Dock
     {
         // clip of the wallpaper image, in the image's own coordinates
         double r = Math.Min(h / 2, 18);
-        glassClip.Rect = new Rect(x, y - Canvas.GetTop(glass), Math.Max(w, 0), h);
+        glassClip.Rect = new Rect(x - Canvas.GetLeft(glass), y - Canvas.GetTop(glass), Math.Max(w, 0), h);
         glassClip.RadiusX = glassClip.RadiusY = r;
     }
 }
