@@ -47,6 +47,7 @@ MacSkin est une app Windows native (C# / WPF) qui remplace la barre des tâches 
 - Nom de l'app au premier plan en gras, suivi des **vrais menus de l'app** :
   - apps Win32 classiques (7-Zip, Notepad++, Paint.NET…) : menus complets en verre dépoli, sous-menus, raccourcis, éléments cochés / grisés ;
   - Bloc-notes, apps WinUI / Qt / WPF, VS Code et Cursor : titres lus via UI Automation, un clic ouvre le menu de l'app ;
+  - astuce VS Code / Cursor : `"window.menuBarVisibility": "toggle"` masque leur barre de menus ; MacSkin garde les titres en haut et la fait réapparaître (Alt) pour ouvrir le menu choisi ;
   - sinon, menus génériques **Fichier / Édition / Présentation / Fenêtre / Aide** qui envoient les raccourcis standard.
 - Comportement macOS : premier clic pour ouvrir, puis **survol pour passer d'un menu à l'autre**, ouverture instantanée.
 - **Tray** intégré : les icônes de notification de toutes les apps, à droite (clic gauche / droit / survol transmis à l'app).

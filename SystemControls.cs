@@ -174,7 +174,43 @@ internal static class Wifi
         return m.Success ? m.Groups[1].Value : null;
     }
 
+    /// <summary>
+    /// Visible networks. Asks the adapter for a fresh scan first (netsh only returns Windows' cached
+    /// scan, which is empty right after start-up or while on Ethernet); netsh is the fallback.
+    /// </summary>
     public static async Task<List<WifiNetwork>> Networks()
+    {
+        try
+        {
+            var scanned = await Scan();
+            if (scanned is { Count: > 0 }) return scanned;
+        }
+        catch (Exception ex) { App.Log("wifi scan: " + ex.Message); }
+        return await NetshNetworks();
+    }
+
+    static async Task<List<WifiNetwork>> Scan()
+    {
+        if (await global::Windows.Devices.WiFi.WiFiAdapter.RequestAccessAsync() != global::Windows.Devices.WiFi.WiFiAccessStatus.Allowed) return null;
+        var adapters = await global::Windows.Devices.WiFi.WiFiAdapter.FindAllAdaptersAsync();
+        var list = new List<WifiNetwork>();
+        foreach (var a in adapters)
+        {
+            var scan = a.ScanAsync().AsTask();
+            await Task.WhenAny(scan, Task.Delay(6000));
+            foreach (var n in a.NetworkReport.AvailableNetworks)
+            {
+                if (string.IsNullOrWhiteSpace(n.Ssid)) continue; // hidden networks
+                bool open = n.SecuritySettings.NetworkAuthenticationType is global::Windows.Networking.Connectivity.NetworkAuthenticationType.Open80211
+                                                                       or global::Windows.Networking.Connectivity.NetworkAuthenticationType.None;
+                list.Add(new WifiNetwork(n.Ssid, Math.Clamp(n.SignalBars * 25, 0, 100), !open));
+            }
+        }
+        return list.GroupBy(n => n.Ssid).Select(g => g.OrderByDescending(n => n.Signal).First())
+                   .OrderByDescending(n => n.Signal).ToList();
+    }
+
+    static async Task<List<WifiNetwork>> NetshNetworks()
     {
         var text = await Netsh("wlan show networks mode=bssid");
         var list = new List<WifiNetwork>();

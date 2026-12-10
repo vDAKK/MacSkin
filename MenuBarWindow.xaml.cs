@@ -249,8 +249,6 @@ public partial class MenuBarWindow : Window
 
     static void Sep(ContextMenu cm) => cm.Items.Add(new Separator());
 
-    static bool Confirm(string text) =>
-        MessageBox.Show(text, "MacSkin", MessageBoxButton.OKCancel, MessageBoxImage.Question) == MessageBoxResult.OK;
 
     void Logo_Click(object s, RoutedEventArgs e)
     {
@@ -264,11 +262,11 @@ public partial class MenuBarWindow : Window
         Item(cm, "Forcer à quitter…", () => Win.Run("taskmgr.exe"), "Ctrl+Maj+Échap");
         Sep(cm);
         Item(cm, "Suspendre", () => Native.SetSuspendState(false, false, false));
-        Item(cm, "Redémarrer…", () => { if (Confirm("Redémarrer l'ordinateur maintenant ?")) Win.Run("shutdown.exe", "/r /t 0"); });
-        Item(cm, "Éteindre…", () => { if (Confirm("Éteindre l'ordinateur maintenant ?")) Win.Run("shutdown.exe", "/s /t 0"); });
+        Item(cm, "Redémarrer…", () => { if (MacAlert.Confirm("Voulez-vous vraiment redémarrer l'ordinateur maintenant ?", "Les apps ouvertes seront fermées.", "Redémarrer")) Win.Run("shutdown.exe", "/r /t 0"); });
+        Item(cm, "Éteindre…", () => { if (MacAlert.Confirm("Voulez-vous vraiment éteindre l'ordinateur maintenant ?", "Les apps ouvertes seront fermées.", "Éteindre")) Win.Run("shutdown.exe", "/s /t 0"); });
         Sep(cm);
         Item(cm, "Verrouiller l'écran", () => Native.LockWorkStation(), "Win+L");
-        Item(cm, "Fermer la session…", () => { if (Confirm("Fermer la session ?")) Win.Run("shutdown.exe", "/l"); });
+        Item(cm, "Fermer la session…", () => { if (MacAlert.Confirm("Voulez-vous vraiment fermer la session ?", "Les apps ouvertes seront fermées.", "Fermer la session")) Win.Run("shutdown.exe", "/l"); });
         Sep(cm);
         Item(cm, "Préférences MacSkin…", App.ShowSettings);
         Item(cm, "Quitter MacSkin", () => App.Quit());
@@ -392,12 +390,25 @@ public partial class MenuBarWindow : Window
         if (!AppMenus.CanProbe(hwnd, path)) { ShowAppMenus(null); return; }
         if (uiaCache.TryGetValue(hwnd, out var c) && (DateTime.Now - c.At).TotalSeconds < 45) { ShowAppMenus(c.Menus); return; }
         ShowAppMenus(null);
+        string exe = System.IO.Path.GetFileName(path).ToLowerInvariant();
         Task.Run(() =>
         {
             List<AppMenuTitle> found = null;
             try { found = AppMenus.ReadUia(hwnd); } catch (Exception ex) { Debug.WriteLine(ex); }
             Dispatcher.BeginInvoke(() =>
             {
+                if (found != null)
+                {
+                    // remember the titles: the app may hide its menu bar later (shown again with Alt)
+                    var titles = found.Select(m => m.Title).ToList();
+                    if (!App.Cfg.MenuTitles.TryGetValue(exe, out var known) || !known.SequenceEqual(titles))
+                    {
+                        App.Cfg.MenuTitles[exe] = titles;
+                        App.Cfg.Save();
+                    }
+                }
+                else if (App.Cfg.MenuTitles.TryGetValue(exe, out var known))
+                    found = known.Select((t, i) => new AppMenuTitle { Title = t, Hwnd = hwnd, Index = i, Hidden = true }).ToList();
                 if (uiaCache.Count > 64)
                     foreach (var k in uiaCache.Keys.Where(k => !Native.IsWindow(k)).ToList()) uiaCache.Remove(k);
                 uiaCache[hwnd] = (DateTime.Now, found);
@@ -427,7 +438,7 @@ public partial class MenuBarWindow : Window
     {
         var btn = (Button)s;
         if (ClosingClick(btn) || btn.Tag is not AppMenuTitle t) return;
-        if (t.Uia != null)
+        if (t.Uia != null || t.Hidden)
         {
             // toolkits without a Win32 menu: open the app's own menu (it keeps focus, so no glass host here)
             MacPanel.Current?.CloseAnimated();

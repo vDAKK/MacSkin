@@ -27,7 +27,11 @@ $running = Get-Process MacSkin -ErrorAction SilentlyContinue
 $running | Stop-Process -Force
 $running | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue  # the exe stays locked until the process is gone
 New-Item -ItemType Directory -Force $dest | Out-Null
-Copy-Item (Join-Path $root 'publish\MacSkin.exe') $dest -Force
+# the old exe can stay locked a moment after its process exits (antivirus scan): retry
+for ($i = 1; ; $i++) {
+    try { Copy-Item (Join-Path $root 'publish\MacSkin.exe') $dest -Force -ErrorAction Stop; break }
+    catch { if ($i -ge 20) { throw }; Start-Sleep -Milliseconds 500 }
+}
 Copy-Item (Join-Path $root 'Fonts\Inter-LICENSE.txt') $dest -Force
 Copy-Item (Join-Path $PSScriptRoot 'Restaurer Windows.cmd') $dest -Force
 

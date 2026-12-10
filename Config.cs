@@ -30,6 +30,7 @@ public sealed class Config
     public bool DockEnabled { get; set; } = true;
     public bool TrayEnabled { get; set; } = true;         // notification icons in the menu bar
     public bool AppMenus { get; set; } = true;            // the active app's own menus in the menu bar
+    public Dictionary<string, List<string>> MenuTitles { get; set; } = new(); // exe → menu titles, for apps that hide their menu bar
     public bool AutoUpdate { get; set; } = true;          // install new GitHub releases automatically
     public bool FirstRunDone { get; set; }
     public string PrevWallpaper { get; set; }

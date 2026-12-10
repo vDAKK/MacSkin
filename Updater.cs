@@ -97,23 +97,23 @@ internal static class Updater
             catch (Exception ex)
             {
                 App.Log("update check: " + ex.Message);
-                if (manual) Message("Impossible de joindre GitHub pour vérifier les mises à jour.\n\n" + ex.Message);
+                if (manual) MacAlert.Info("Impossible de vérifier les mises à jour", "GitHub n'a pas répondu. " + ex.Message);
                 return;
             }
             var cur = Current;
             if (rel == null || rel.Version <= new Version(cur.Major, cur.Minor, Math.Max(cur.Build, 0)))
             {
-                if (manual) Message($"MacSkin est à jour (version {cur.ToString(3)}).");
+                if (manual) MacAlert.Info("MacSkin est à jour", $"Version {cur.ToString(3)}.");
                 return;
             }
-            if (manual && MessageBox.Show($"MacSkin {rel.Version.ToString(3)} est disponible (tu as la {cur.ToString(3)}).\n\nL'installer maintenant ? MacSkin redémarrera.",
-                    "MacSkin", MessageBoxButton.OKCancel, MessageBoxImage.Information) != MessageBoxResult.OK) return;
+            if (manual && !MacAlert.Confirm($"MacSkin {rel.Version.ToString(3)} est disponible", $"Tu as la version {cur.ToString(3)}. MacSkin redémarrera après l'installation.",
+                    "Installer", "Plus tard")) return;
 
             try { await InstallAsync(rel, exePath); }
             catch (Exception ex)
             {
                 App.Log(ex);
-                if (manual) Message("La mise à jour a échoué :\n\n" + ex.Message);
+                if (manual) MacAlert.Info("La mise à jour a échoué", ex.Message);
             }
         }
         finally { busy = false; }
@@ -151,6 +151,4 @@ internal static class Updater
         Process.Start(new ProcessStartInfo(exePath, $"{AfterUpdateArg} {Environment.ProcessId}") { UseShellExecute = false, WorkingDirectory = dir });
         App.Quit();
     }
-
-    static void Message(string text) => MessageBox.Show(text, "MacSkin", MessageBoxButton.OK, MessageBoxImage.Information);
 }

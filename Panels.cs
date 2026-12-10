@@ -35,7 +35,9 @@ internal static class Glass
     /// A window region could go stale when the popup is re-placed or resized after opening,
     /// leaving square, un-clipped corners around the menu; DWM rounding cannot.
     /// </summary>
-    public static void ApplyMenu(IntPtr h)
+    public static void ApplyMenu(IntPtr h) => ApplyRounded(h, Theme.MenuTint);
+
+    public static void ApplyRounded(IntPtr h, uint tint)
     {
         if (h == IntPtr.Zero) return;
         Native.SetWindowRgn(h, IntPtr.Zero, false);
@@ -43,7 +45,7 @@ internal static class Glass
         Native.DwmSetWindowAttribute(h, 33, ref round, 4);
         int noBorder = unchecked((int)0xFFFFFFFE);       // DWMWA_COLOR_NONE: the template draws its own hairline
         Native.DwmSetWindowAttribute(h, 34, ref noBorder, 4);
-        Win.SetBlur(h, true, Theme.MenuTint);
+        Win.SetBlur(h, true, tint);
     }
 
     /// <summary>Submenus of app menus get the same glass as their parent menu.</summary>
@@ -176,7 +178,7 @@ internal class MacPanel : Window
         root = new Border
         {
             Width = width,
-            CornerRadius = new CornerRadius(16),
+            CornerRadius = new CornerRadius(8), // matches the Windows 11 rounding that clips the window
             BorderThickness = new Thickness(1),
             Padding = new Thickness(10),
             RenderTransform = tg,
@@ -195,7 +197,6 @@ internal class MacPanel : Window
             var h = Win.Handle(this);
             long ex = Native.GetWindowLongPtr(h, Native.GWL_EXSTYLE).ToInt64() | Native.WS_EX_TOOLWINDOW;
             Native.SetWindowLongPtr(h, Native.GWL_EXSTYLE, new IntPtr(ex));
-            Win.NoRoundCorners(h);
         };
     }
 
@@ -217,7 +218,7 @@ internal class MacPanel : Window
         Show();
         UpdateLayout();
         Place();
-        root.SizeChanged += (_, e) => { if (!closing) { Place(); Glass.Apply(Win.Handle(this), 16, Theme.PanelTint, e.NewSize); } };
+        root.SizeChanged += (_, e) => { if (!closing) { Place(); Glass.ApplyRounded(Win.Handle(this), Theme.PanelTint); } };
 
         zoom.CenterX = rightAligned ? root.ActualWidth : 0;
         zoom.CenterY = 0;
@@ -232,7 +233,7 @@ internal class MacPanel : Window
         new DispatcherTimer(TimeSpan.FromMilliseconds(70), DispatcherPriority.Render, (s, _) =>
         {
             ((DispatcherTimer)s).Stop();
-            if (!closing) Glass.Apply(h, 16, Theme.PanelTint, root.RenderSize);
+            if (!closing) Glass.ApplyRounded(h, Theme.PanelTint);
         }, Dispatcher).Start();
 
         Activate();
@@ -555,12 +556,19 @@ internal sealed class WifiPanel : MacPanel
             known.Children.Add(Section("Réseau connu"));
             known.Children.Add(NetRow(current, 100, true, true));
         }
+        others.Children.Add(Section("Autres réseaux"));
+        var searching = Text("Recherche…", 12.5, dim: true);
+        searching.Margin = new Thickness(6, 2, 0, 6);
+        others.Children.Add(searching);
         var nets = (await Wifi.Networks()).Where(n => n.Ssid != current).Take(8).ToList();
-        if (nets.Count > 0)
+        others.Children.Remove(searching);
+        if (nets.Count == 0)
         {
-            others.Children.Add(Section("Autres réseaux"));
-            foreach (var n in nets) others.Children.Add(NetRow(n.Ssid, n.Signal, n.Secured, false));
+            var none = Text("Aucun réseau trouvé", 12.5, dim: true);
+            none.Margin = new Thickness(6, 2, 0, 6);
+            others.Children.Add(none);
         }
+        foreach (var n in nets) others.Children.Add(NetRow(n.Ssid, n.Signal, n.Secured, false));
     }
 
     static UIElement Section(string s)

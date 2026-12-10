@@ -13,6 +13,7 @@ internal sealed class AppMenuTitle
     public IntPtr SubMenu;           // Win32 menus: the popup HMENU, rebuilt as a glass menu on click
     public int Index;
     public AutomationElement Uia;    // UI Automation menus: expanded in the app itself on click
+    public bool Hidden;              // remembered title of a menu bar the app currently hides (opened with Alt)
 }
 
 /// <summary>One entry of a Win32 popup menu, read from another process.</summary>
@@ -165,11 +166,11 @@ internal static class AppMenus
         new NotCondition(new PropertyCondition(AutomationElement.AutomationIdProperty, "MenuBar_System")));
 
     /// <summary>Top-level titles of the app's own menu bar found with UI Automation (slow: call off the UI thread).</summary>
-    public static List<AppMenuTitle> ReadUia(IntPtr hwnd)
+    public static List<AppMenuTitle> ReadUia(IntPtr hwnd, bool retry = true)
     {
         var root = AutomationElement.FromHandle(hwnd);
         var bar = root.FindFirst(TreeScope.Descendants, MenuBarCond);
-        if (bar == null)
+        if (bar == null && retry)
         {
             // Chromium builds its accessibility tree on the first request: ask once more.
             if (!Win.Class(hwnd).StartsWith("Chrome_WidgetWin", StringComparison.Ordinal)) return null;
@@ -177,6 +178,7 @@ internal static class AppMenus
             bar = root.FindFirst(TreeScope.Descendants, MenuBarCond);
             if (bar == null) return null;
         }
+        if (bar == null) return null;
         var list = new List<AppMenuTitle>();
         var items = bar.FindAll(TreeScope.Children, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.MenuItem));
         foreach (AutomationElement it in items)
@@ -190,10 +192,33 @@ internal static class AppMenus
         return list.Count > 0 ? list : null;
     }
 
-    /// <summary>Opens the app's own menu for this title (expand, else invoke, else a click on it).</summary>
+    static bool Usable(AutomationElement el)
+    {
+        try { return el != null && !el.Current.IsOffscreen && !el.Current.BoundingRectangle.IsEmpty; }
+        catch { return false; }
+    }
+
+    /// <summary>
+    /// Opens the app's own menu for this title. When the app hides its menu bar (VS Code with
+    /// "window.menuBarVisibility": "toggle"), Alt brings it back first, then the title is found by name.
+    /// Runs off the UI thread.
+    /// </summary>
     public static void OpenUia(AppMenuTitle t)
     {
         var el = t.Uia;
+        if (!Usable(el))
+        {
+            Native.SetForegroundWindow(t.Hwnd);
+            Thread.Sleep(60);
+            Keys.Chord(Keys.Alt);
+            el = null;
+            for (int i = 0; i < 8 && el == null; i++)
+            {
+                Thread.Sleep(80);
+                try { el = ReadUia(t.Hwnd, retry: false)?.FirstOrDefault(m => m.Title == t.Title)?.Uia; } catch { }
+            }
+            if (el == null) return;
+        }
         try
         {
             if (el.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out var p)) { ((ExpandCollapsePattern)p).Expand(); return; }
