@@ -82,6 +82,20 @@ internal sealed class Launchpad : Window
         t.Start();
     }
 
+    /// <summary>Every app, alphabetical (shared with Spotlight).</summary>
+    public static List<LaunchApp> Apps => cache ??= LoadApps();
+
+    /// <summary>Puts the app's styled icon into <paramref name="img"/> (now if ready, else when rendered).</summary>
+    public static void SetIcon(LaunchApp app, Image img)
+    {
+        var mode = IconMode;
+        var ready = mode == "original" ? null : IconStyler.TryGet("lp|" + app.Id, mode, 192);
+        if (ready != null) img.Source = ready;
+        else IconWorker.Request(() => StyledIcon(app, mode), i => img.Source = i);
+    }
+
+    public static void Run(LaunchApp app) => Win.Run("explorer.exe", @"shell:AppsFolder\" + app.Id);
+
     /// <summary>Display name of a packaged app ("Bloc-notes" instead of "Notepad.exe").</summary>
     public static string NameForAumid(string aumid) =>
         aumid == null || cache == null ? null : cache.FirstOrDefault(a => a.Id.Equals(aumid, StringComparison.OrdinalIgnoreCase))?.Name;

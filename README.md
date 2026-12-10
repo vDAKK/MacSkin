@@ -50,7 +50,8 @@ MacSkin est une app Windows native (C# / WPF) qui remplace la barre des tâches 
   - astuce VS Code / Cursor : `"window.menuBarVisibility": "toggle"` masque leur barre de menus ; MacSkin garde les titres en haut et la fait réapparaître (Alt) pour ouvrir le menu choisi ;
   - sinon, menus génériques **Fichier / Édition / Présentation / Fenêtre / Aide** qui envoient les raccourcis standard.
 - Comportement macOS : premier clic pour ouvrir, puis **survol pour passer d'un menu à l'autre**, ouverture instantanée.
-- **Tray** intégré : les icônes de notification de toutes les apps, à droite (clic gauche / droit / survol transmis à l'app).
+- **Tray** intégré : les icônes de notification de toutes les apps, à droite (clic gauche / droit / survol transmis à l'app). Les icônes système de Windows (son, réseau, batterie) sont masquées : MacSkin a les siennes.
+- **Spotlight** (loupe) : recherche instantanée dans les apps, les fichiers (index Windows) et le web, au clavier (↑ ↓ Entrée Échap).
 - Menus déroulants animés pour le **Wi-Fi** (liste des réseaux), le **son** et la **batterie** (sur les PC portables).
 - **Centre de contrôle** : Wi-Fi, Bluetooth, mode sombre, volume, luminosité (écrans de portable), recopie d'écran, ancrage, capture, et la **lecture en cours** (pochette, précédent / lecture-pause / suivant).
 
@@ -135,6 +136,8 @@ Ce que Windows ne permet pas de modifier depuis une app externe :
 | `MenuBarWindow.*` | Barre des menus, suivi de l'app active, menus, tray |
 | `AppMenus.cs` | Lecture des menus de l'app active (menus Win32, UI Automation) |
 | `Updater.cs` | Mises à jour automatiques depuis les releases GitHub |
+| `Spotlight.cs` | Recherche Spotlight (apps, fichiers, web) |
+| `MacAlert.cs` | Alertes façon macOS (remplacent les boîtes de dialogue Windows) |
 | `Dock.cs` | Dock : rendu, loupe, rebonds, épinglage, glisser-déposer |
 | `Launchpad.cs` | Vue *Apps* (pré-rendue, défilement inertiel, recherche) |
 | `Panels.cs` | Centre de contrôle et menus Wi-Fi / Son / Batterie, verre des menus |

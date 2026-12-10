@@ -14,7 +14,32 @@ internal static class Tray
 {
     static ShellManager shell;
 
-    public static System.Collections.IEnumerable Icons => shell?.NotificationArea?.TrayIcons;
+    // Windows' own Volume / Network / Power icons: the menu bar has its own (Son, Wi-Fi, batterie);
+    // keeping them would show a second speaker that opens Windows' Quick Settings instead.
+    static readonly HashSet<Guid> Replaced = new()
+    {
+        new("7820ae73-23e3-4229-82c1-e41cb67d5b9c"), // volume
+        new("7820ae74-23e3-4229-82c1-e41cb67d5b9c"), // network
+        new("7820ae75-23e3-4229-82c1-e41cb67d5b9c"), // power
+    };
+
+    static System.Windows.Data.ListCollectionView view;
+    static object viewSource;
+
+    public static System.Collections.IEnumerable Icons
+    {
+        get
+        {
+            var icons = shell?.NotificationArea?.TrayIcons;
+            if (icons == null) return null;
+            if (view == null || !ReferenceEquals(viewSource, icons))
+            {
+                viewSource = icons;
+                view = new System.Windows.Data.ListCollectionView(icons) { Filter = o => !(o is NotifyIcon n && Replaced.Contains(n.GUID)) };
+            }
+            return view;
+        }
+    }
 
     public static void Start()
     {

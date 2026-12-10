@@ -567,7 +567,7 @@ public partial class MenuBarWindow : Window
     void Battery_Click(object s, RoutedEventArgs e) => TogglePanel(BatteryBtn, () => new BatteryPanel(), false);
     void Network_Click(object s, RoutedEventArgs e) => TogglePanel(NetBtn, () => new WifiPanel(), false);
     void Volume_Click(object s, RoutedEventArgs e) => TogglePanel(VolBtn, () => new SoundPanel(), false);
-    void Search_Click(object s, RoutedEventArgs e) => Keys.Chord(Keys.WinKey, (byte)'S');
+    void Search_Click(object s, RoutedEventArgs e) { MacPanel.Current?.CloseAnimated(); Spotlight.Toggle(); }
     void ControlCenter_Click(object s, RoutedEventArgs e) => TogglePanel(CCBtn, () => new ControlCenterPanel(), true);
     void Clock_Click(object s, RoutedEventArgs e) => Keys.Chord(Keys.WinKey, (byte)'N');
 
