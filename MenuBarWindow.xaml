@@ -65,7 +65,7 @@
           <TextBlock x:Name="NetIcon" Text="&#xE701;" FontFamily="{StaticResource IconFont}" FontSize="14"/>
         </Button>
         <Button x:Name="VolBtn" Style="{StaticResource BarButton}" Click="Volume_Click">
-          <TextBlock Text="&#xE767;" FontFamily="{StaticResource IconFont}" FontSize="14"/>
+          <TextBlock x:Name="VolIcon" Text="&#xE995;" FontFamily="{StaticResource IconFont}" FontSize="14"/>
         </Button>
         <Button Style="{StaticResource BarButton}" Click="Search_Click">
           <TextBlock Text="&#xE721;" FontFamily="{StaticResource IconFont}" FontSize="13"/>

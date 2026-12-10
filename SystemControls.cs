@@ -72,11 +72,17 @@ internal interface IPolicyConfig
 
 internal sealed record AudioOutput(string Id, string Name, bool IsDefault);
 
+[ComImport, Guid("657804FA-D6AD-4496-8A60-352752AF4F89"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+internal interface IAudioEndpointVolumeCallback
+{
+    [PreserveSig] int OnNotify(IntPtr data);
+}
+
 [ComImport, Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 internal interface IAudioEndpointVolume
 {
-    [PreserveSig] int RegisterControlChangeNotify(IntPtr p);
-    [PreserveSig] int UnregisterControlChangeNotify(IntPtr p);
+    [PreserveSig] int RegisterControlChangeNotify(IAudioEndpointVolumeCallback cb);
+    [PreserveSig] int UnregisterControlChangeNotify(IAudioEndpointVolumeCallback cb);
     [PreserveSig] int GetChannelCount(out uint c);
     [PreserveSig] int SetMasterVolumeLevel(float db, ref Guid ctx);
     [PreserveSig] int SetMasterVolumeLevelScalar(float level, ref Guid ctx);
@@ -159,6 +165,41 @@ internal static class AudioControl
         {
             var pc = (IPolicyConfig)new PolicyConfigCom();
             for (int role = 0; role < 3; role++) pc.SetDefaultEndpoint(id, role); // console, multimedia, communications
+            Watch();
+        }
+        catch (Exception ex) { App.Log(ex); }
+    }
+
+    // ---- change notifications (volume keys, mixer, other apps) ----
+
+    sealed class Callback : IAudioEndpointVolumeCallback
+    {
+        public int OnNotify(IntPtr data) { Changed?.Invoke(); return 0; } // called on an audio thread
+    }
+
+    static IAudioEndpointVolume watched;
+    static readonly Callback callback = new();
+    static string watchedId;
+
+    /// <summary>Raised (on any thread) when the default output's volume or mute changes.</summary>
+    public static event Action Changed;
+
+    /// <summary>Follows the current default output; call again when it may have changed.</summary>
+    public static void Watch()
+    {
+        try
+        {
+            var en = (IMMDeviceEnumerator)new MMDeviceEnumeratorCom();
+            if (en.GetDefaultAudioEndpoint(0, 1, out var dev) != 0 || dev == null) return;
+            dev.GetId(out string id);
+            if (id == watchedId && watched != null) return;
+            if (watched != null) watched.UnregisterControlChangeNotify(callback);
+            var iid = typeof(IAudioEndpointVolume).GUID;
+            if (dev.Activate(ref iid, 23, IntPtr.Zero, out var o) != 0) return;
+            watched = (IAudioEndpointVolume)o;
+            watched.RegisterControlChangeNotify(callback);
+            watchedId = id;
+            Changed?.Invoke();
         }
         catch (Exception ex) { App.Log(ex); }
     }

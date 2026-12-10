@@ -29,7 +29,7 @@ public partial class MenuBarWindow : Window
         clockTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher);
         clockTimer.Tick += (_, _) => { UpdateClock(); clockTimer.Interval = TimeSpan.FromMilliseconds(60000 - DateTime.Now.Second * 1000 - DateTime.Now.Millisecond + 30); };
         clockTimer.Interval = TimeSpan.FromMilliseconds(60000 - DateTime.Now.Second * 1000 - DateTime.Now.Millisecond + 30);
-        slowTimer = new DispatcherTimer(TimeSpan.FromSeconds(20), DispatcherPriority.Background, (_, _) => { UpdateBattery(); UpdateNetwork(); }, Dispatcher);
+        slowTimer = new DispatcherTimer(TimeSpan.FromSeconds(20), DispatcherPriority.Background, (_, _) => { UpdateBattery(); UpdateNetwork(); AudioControl.Watch(); }, Dispatcher);
         NetworkChange.NetworkAvailabilityChanged += (_, _) => Dispatcher.BeginInvoke(UpdateNetwork);
         NetworkChange.NetworkAddressChanged += (_, _) => Dispatcher.BeginInvoke(UpdateNetwork);
     }
@@ -75,6 +75,9 @@ public partial class MenuBarWindow : Window
 
         UpdateClock(); UpdateBattery(); UpdateNetwork();
         clockTimer.Start(); slowTimer.Start();
+        AudioControl.Changed += () => Dispatcher.BeginInvoke(UpdateVolumeIcon);
+        AudioControl.Watch();
+        UpdateVolumeIcon();
         Microsoft.Win32.SystemEvents.DisplaySettingsChanged += (_, _) => Dispatcher.BeginInvoke(() =>
         {
             appBar.SetThickness((int)Math.Round(BarHeight * Screen.Scale));
@@ -588,6 +591,16 @@ public partial class MenuBarWindow : Window
     void Search_Click(object s, RoutedEventArgs e) { MacPanel.Current?.CloseAnimated(); Spotlight.Toggle(); }
     void ControlCenter_Click(object s, RoutedEventArgs e) => TogglePanel(CCBtn, () => new ControlCenterPanel(), true);
     void Clock_Click(object s, RoutedEventArgs e) => TogglePanel(ClockBtn, () => new CalendarPanel(), true);
+
+    /// <summary>Speaker with 0–3 waves following the level, crossed out when muted (like macOS).</summary>
+    void UpdateVolumeIcon()
+    {
+        double v = AudioControl.Volume ?? 0.5;
+        VolIcon.Text = AudioControl.Muted || v < 0.005 ? "\uE74F"   // Mute
+            : v < 0.34 ? "\uE993"                                    // Volume1
+            : v < 0.67 ? "\uE994"                                    // Volume2
+            : "\uE995";                                              // Volume3
+    }
 
     void UpdateClock()
     {
