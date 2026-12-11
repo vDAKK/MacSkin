@@ -206,6 +206,87 @@ internal sealed class Launchpad : Window
         }) { IsBackground = true, Priority = ThreadPriority.BelowNormal };
         t.SetApartmentState(ApartmentState.STA);
         t.Start();
+        WatchInstalls();
+    }
+
+    // ---------------- new / removed apps ----------------
+
+    static readonly List<FileSystemWatcher> watchers = new();
+    static DispatcherTimer reloadTimer;
+    static bool reloading;
+
+    /// <summary>
+    /// The list was read once at start-up: apps installed or removed later never showed.
+    /// Start-menu changes (installers add / remove shortcuts there) reload it shortly after;
+    /// Store apps without a shortcut are caught by a quiet re-check every 10 minutes.
+    /// </summary>
+    static void WatchInstalls()
+    {
+        var disp = Application.Current.Dispatcher;
+        reloadTimer = new DispatcherTimer(DispatcherPriority.Background, disp) { Interval = TimeSpan.FromSeconds(3) };
+        // Windows lists a new shortcut in its apps a few seconds after it appears: read again a little later
+        reloadTimer.Tick += (_, _) =>
+        {
+            reloadTimer.Stop();
+            ReloadApps();
+            if (reloadTimer.Interval.TotalSeconds < 10) { reloadTimer.Interval = TimeSpan.FromSeconds(15); reloadTimer.Start(); }
+            else reloadTimer.Interval = TimeSpan.FromSeconds(3);
+        };
+        foreach (var dir in new[] { Environment.GetFolderPath(Environment.SpecialFolder.Programs), Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms) })
+        {
+            try
+            {
+                if (!Directory.Exists(dir)) continue;
+                var w = new FileSystemWatcher(dir) { IncludeSubdirectories = true, NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName };
+                FileSystemEventHandler h = (_, _) => disp.BeginInvoke(() => { reloadTimer.Stop(); reloadTimer.Interval = TimeSpan.FromSeconds(3); reloadTimer.Start(); }); // debounce installers' bursts
+                w.Created += h; w.Deleted += h; w.Renamed += (o, e) => h(o, e);
+                w.EnableRaisingEvents = true;
+                watchers.Add(w);
+            }
+            catch (Exception ex) { App.Log(ex); }
+        }
+        new DispatcherTimer(TimeSpan.FromMinutes(10), DispatcherPriority.Background, (_, _) => ReloadApps(), disp).Start();
+    }
+
+    /// <summary>Re-reads the app list in the background; the grid is rebuilt only if it changed.</summary>
+    static void ReloadApps()
+    {
+        if (reloading) return;
+        reloading = true;
+        var disp = Application.Current.Dispatcher;
+        var t = new Thread(() =>
+        {
+            try
+            {
+                var fresh = LoadApps();
+                var mode = IconMode;
+                foreach (var a in fresh) IconWorker.Prefetch(() => StyledIcon(a, mode));
+                disp.BeginInvoke(() =>
+                {
+                    reloading = false;
+                    if (cache != null && fresh.Select(a => a.Id).ToHashSet().SetEquals(cache.Select(a => a.Id))) return;
+                    if (cache != null)
+                    {
+                        var added = fresh.Where(f => !cache.Any(c => c.Id == f.Id)).Select(f => f.Name);
+                        var removed = cache.Where(c => !fresh.Any(f => f.Id == c.Id)).Select(c => c.Name);
+                        App.Log($"[apps] list updated: +[{string.Join(", ", added)}] -[{string.Join(", ", removed)}]");
+                    }
+                    cache = fresh;
+                    current?.AppsChanged();
+                });
+            }
+            catch (Exception ex) { App.Log(ex); disp.BeginInvoke(() => reloading = false); }
+        }) { IsBackground = true, Priority = ThreadPriority.BelowNormal };
+        t.SetApartmentState(ApartmentState.STA);
+        t.Start();
+    }
+
+    void AppsChanged()
+    {
+        if (!built) return;
+        shown = cache;
+        Rebuild();
+        if (search.Text.Length > 0) Filter();
     }
 
     // ---------------- app list ----------------
